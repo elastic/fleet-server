@@ -84,3 +84,88 @@ func TestEffectiveConfigReplacesRemovedFields(t *testing.T) {
 	assert.Contains(t, pipelines, "traces")
 	assert.NotContains(t, pipelines, "metrics", "removed pipeline should not persist after update")
 }
+
+// TestLocalMetadataReplacesRemovedFields verifies that a key the agent no longer sends in local_metadata
+// (for example after a downgrade) is removed from the stored document, and that other fields are kept.
+func TestLocalMetadataReplacesRemovedFields(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+
+	// The agent ID is unique, so the index is not cleaned. Cleaning right after the previous test's update can
+	// fail with a version conflict.
+	index := dl.FleetAgents
+	bulker := ftesting.SetupBulk(ctx, t)
+	agentID := uuid.Must(uuid.NewV7()).String()
+
+	const oldTS = "2020-01-01T00:00:00Z"
+	initialDoc, err := json.Marshal(model.Agent{
+		Active:               true,
+		Agent:                &model.AgentMetadata{ID: agentID, Version: "9.4.0"},
+		EnrolledAt:           oldTS,
+		LastCheckin:          oldTS,
+		LastCheckinStatus:    "online",
+		LastCheckinMessage:   "old message",
+		UpdatedAt:            oldTS,
+		PolicyID:             "policy-1",
+		AgentPolicyID:        "policy-1",
+		PolicyRevisionIdx:    1,
+		Tags:                 []string{"tag-1"},
+		Components:           json.RawMessage(`[{"id":"old-component"}]`),
+		UserProvidedMetadata: json.RawMessage(`{"owner":"team-a"}`),
+		LocalMetadata:        json.RawMessage(`{"elastic":{"agent":{"version":"9.4.0","fips":true,"limits":{"cpu":{"max":2}}}},"host":{"hostname":"host-1"}}`),
+	})
+	require.NoError(t, err)
+	_, err = bulker.Create(ctx, index, agentID, initialDoc, bulk.WithRefresh())
+	require.NoError(t, err)
+
+	// The downgraded agent does not know about elastic.agent.fips and elastic.agent.limits.
+	reqMeta := []byte(`{"elastic":{"agent":{"version":"9.3.0"}},"host":{"hostname":"host-1"}}`)
+	start := time.Now()
+	bc := NewBulk(bulker)
+	err = bc.CheckIn(agentID,
+		WithStatus("degraded"),
+		WithMessage("new message"),
+		WithUnhealthyReason(&[]string{"input"}),
+		WithMeta(reqMeta),
+		WithComponents([]byte(`[{"id":"new-component"}]`)),
+		WithVer("9.3.0"),
+		WithAgentPolicyID("policy-2"),
+		WithPolicyRevisionIDX(3),
+		WithSequenceNum(7),
+		WithAvailableRollbacks([]byte(`[{"version":"9.4.0"}]`)),
+		WithSeqNo(sqn.SeqNo{1}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, bc.flush(ctx))
+
+	data, err := bulker.Read(ctx, index, agentID)
+	require.NoError(t, err)
+	var agent model.Agent
+	require.NoError(t, json.Unmarshal(data, &agent))
+
+	// The stored copy must equal the request, so the next identical check-in is seen as unchanged.
+	assert.JSONEq(t, string(reqMeta), string(agent.LocalMetadata))
+
+	// Fields written by the check-in.
+	validateTimestamp(t, start.Truncate(time.Second), agent.LastCheckin)
+	validateTimestamp(t, start.Truncate(time.Second), agent.UpdatedAt)
+	assert.Equal(t, "degraded", agent.LastCheckinStatus)
+	assert.Equal(t, "new message", agent.LastCheckinMessage)
+	assert.Equal(t, []string{"input"}, agent.UnhealthyReason)
+	assert.JSONEq(t, `[{"id":"new-component"}]`, string(agent.Components))
+	require.NotNil(t, agent.Agent)
+	assert.Equal(t, "9.3.0", agent.Agent.Version)
+	assert.Equal(t, "policy-2", agent.AgentPolicyID)
+	assert.Equal(t, int64(3), agent.PolicyRevisionIdx)
+	assert.Equal(t, int64(7), agent.SequenceNum)
+	assert.Equal(t, []int64{1}, agent.ActionSeqNo)
+	require.NotNil(t, agent.Upgrade)
+	assert.Equal(t, []model.AvailableRollback{{Version: "9.4.0"}}, agent.Upgrade.Rollbacks)
+
+	// Fields not written by the check-in.
+	assert.Equal(t, agentID, agent.Agent.ID)
+	assert.Equal(t, oldTS, agent.EnrolledAt)
+	assert.Equal(t, "policy-1", agent.PolicyID)
+	assert.Equal(t, []string{"tag-1"}, agent.Tags)
+	assert.JSONEq(t, `{"owner":"team-a"}`, string(agent.UserProvidedMetadata))
+	assert.Empty(t, agent.EffectiveConfig)
+}

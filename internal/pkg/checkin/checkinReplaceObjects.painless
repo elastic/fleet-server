@@ -9,6 +9,9 @@ if (params.PolicyID != "") {
   ctx._source.policy_revision_idx = params.RevisionIDX;
 }
 if (params.Ver != "") {
+  if (ctx._source.agent == null) {
+    ctx._source.agent = new HashMap();
+  }
   ctx._source.agent.version = params.Ver;
 }
 if (params.Meta != null) {
@@ -17,13 +20,22 @@ if (params.Meta != null) {
 if (params.Components != null) {
   ctx._source.components = params.Components;
 }
+// OpAMP sends the complete health object and Go drops zero values (for example healthy: false), so replace it.
 if (params.OpAMPHealth != null) {
   ctx._source.health = params.OpAMPHealth;
 }
 if (params.OpAMPCapabilities != null) {
   ctx._source.capabilities = params.OpAMPCapabilities;
 }
-ctx._source.effective_config = params.OpAMPEffectiveConfig;
+if (params.OpAMPEffectiveConfig != null) {
+  ctx._source.effective_config = params.OpAMPEffectiveConfig;
+}
 if (params.SeqNoSet) {
   ctx._source.action_seq_no = params.SeqNo;
+}
+if (params.RollbacksSet) {
+  if (ctx._source.upgrade == null) {
+    ctx._source.upgrade = new HashMap();
+  }
+  ctx._source.upgrade.rollbacks = params.Rollbacks;
 }
