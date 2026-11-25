@@ -1483,18 +1483,30 @@ func TestHandleCheckin_GracefulForceUnenroll(t *testing.T) {
 			var req *http.Request
 			if errors.Is(tc.authErr, apikey.ErrNoAuthHeader) {
 				// no Authorization header — triggers ErrNoAuthHeader before any bulker call
+<<<<<<< HEAD
 				req = newTestRequest(http.MethodPost, "/", nil)
+=======
+				req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+>>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 			} else if errors.Is(tc.authErr, ErrAPIKeyNotEnabled) {
 				// ErrAPIKeyNotEnabled is produced by authAPIKey after APIKeyAuth returns
 				// a disabled key (Enabled: false, nil error). SetAPIKey is then called
 				// to update the cache before the error is surfaced.
+<<<<<<< HEAD
 				req = newTestRequest(http.MethodPost, "/", nil)
+=======
+				req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+>>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 				req.Header.Set("Authorization", makeAPIKeyAuthHeader("key-id", "key-secret"))
 				mCache.On("ValidAPIKey", mock.Anything).Return(false)
 				mBulk.On("APIKeyAuth", mock.Anything, mock.Anything).Return(&bulk.SecurityInfo{Enabled: false}, nil)
 				mCache.On("SetAPIKey", mock.Anything, false)
 			} else {
+<<<<<<< HEAD
 				req = newTestRequest(http.MethodPost, "/", nil)
+=======
+				req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+>>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 				req.Header.Set("Authorization", makeAPIKeyAuthHeader("key-id", "key-secret"))
 				mCache.On("ValidAPIKey", mock.Anything).Return(false)
 				mBulk.On("APIKeyAuth", mock.Anything, mock.Anything).Return((*bulk.SecurityInfo)(nil), tc.authErr)
