@@ -168,6 +168,7 @@ func TestAgentAPIKeyIDs(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func TestActionRollout(t *testing.T) {
 	agents := []string{"agent-0", "agent-1", "agent-2", "agent-3"}
 	tests := []struct {
@@ -262,6 +263,51 @@ func TestActionRollout(t *testing.T) {
 				Agents:                 slices.Clone(tt.agents),
 				StartTime:              tt.startTime,
 				RolloutDurationSeconds: tt.rollout,
+=======
+func TestAgentOutputAPIKeyIDs(t *testing.T) {
+	tcs := []struct {
+		name  string
+		agent Agent
+		want  []ToRetireAPIKeyIdsItems
+	}{
+		{
+			name: "excludes the access API key",
+			agent: Agent{
+				AccessAPIKeyID: "access_api_key_id",
+				Outputs: map[string]*PolicyOutput{
+					"default": {APIKeyID: "default_api_key_id"},
+					"p2": {
+						APIKeyID: "p2_api_key_id",
+						ToRetireAPIKeyIds: []ToRetireAPIKeyIdsItems{{
+							ID:     "p2_to_retire_key",
+							Output: "remote",
+						}}},
+				},
+			},
+			want: []ToRetireAPIKeyIdsItems{
+				{ID: "default_api_key_id", Output: "", RetiredAt: ""},
+				{ID: "p2_api_key_id", Output: "p2", RetiredAt: ""},
+				{ID: "p2_to_retire_key", Output: "remote", RetiredAt: ""},
+			},
+		},
+		{
+			name: "no outputs returns nothing",
+			agent: Agent{
+				AccessAPIKeyID: "access_api_key_id",
+			},
+			want: nil,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.agent.OutputAPIKeyIDs()
+
+			// The access key must never be present.
+			for _, k := range got {
+				assert.NotEqual(t, tc.agent.AccessAPIKeyID, k.ID,
+					"OutputAPIKeyIDs must not include the access API key")
+>>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 			}
 
 			rollout, rolloutErr := NewActionRollout(action)
