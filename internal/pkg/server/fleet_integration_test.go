@@ -4,7 +4,7 @@
 
 //go:build integration
 
-//nolint:dupl,goconst // don't care about repeating code
+//nolint:dupl // don't care about repeating code
 package server
 
 import (
@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/elastic/beats/v7/pkg/monitoring"
 	"github.com/elastic/elastic-agent-client/v7/pkg/client"
 	"github.com/elastic/go-elasticsearch/v9"
 
@@ -110,8 +111,7 @@ func (s *tserver) waitExit() error {
 	// FIXME: Below is a work around to net.DNSError not supporting the `Unwrap` method.
 	// It is so we can ignore errors caused by context cancelation.
 	// It can be removed when DNSError.Unwrap is added to the stdlib.
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok {
 		if strings.Contains(dnsErr.Err, "operation was canceled") {
 			return nil
 		}
@@ -225,17 +225,34 @@ func startTestServer(t *testing.T, ctx context.Context, policyD model.PolicyData
 		return nil, fmt.Errorf("unable to create server: %w", err)
 	}
 
-	g, ctx := errgroup.WithContext(ctx)
+	// Derive a cancellable context so we can guarantee the fleet server goroutine
+	// exits before testing.T is torn down. Without this, loggedRunFunc can race
+	// with the test cleanup when it logs via the zerolog TestWriter after the test
+	// has already finished.
+	srvCtx, srvCancel := context.WithCancel(ctx)
+	g, srvCtx := errgroup.WithContext(srvCtx)
 
 	g.Go(func() error {
-		return srv.Run(ctx, cfg)
+		return srv.Run(srvCtx, cfg)
 	})
 
 	tsrv := &tserver{cfg: cfg, g: g, srv: srv, enrollKey: key.Token(), bulker: bulker}
-	err = tsrv.waitServerUp(ctx, testWaitServerUp)
+
+	// serverUp gates whether cleanup reports exit errors: if startup failed, the
+	// exit error is a consequence of that failure and should not be reported separately.
+	serverUp := false
+	t.Cleanup(func() {
+		srvCancel()
+		if err := tsrv.waitExit(); err != nil && serverUp {
+			t.Errorf("fleet server exited with unexpected error: %v", err)
+		}
+	})
+
+	err = tsrv.waitServerUp(srvCtx, testWaitServerUp)
 	if err != nil {
 		return nil, fmt.Errorf("unable to start server: %w", err)
 	}
+	serverUp = true
 	return tsrv, nil
 }
 
@@ -551,7 +568,7 @@ func TestServerInstrumentation(t *testing.T) {
 				}
 				return
 			}
-			Err = err //nolint:ineffassign,staticcheck // ugly work around for error checking
+			Err = err //nolint:ineffassign // ugly work around for error checking
 			// retry after wait or cancel
 			select {
 			case <-ctx.Done():
@@ -2005,4 +2022,111 @@ func Test_Checkin_GracefulForceUnenroll(t *testing.T) {
 
 		assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
 	})
+}
+
+// Test_RouteMonitoring makes sure that the route metrics and the request log
+// match the requests that Fleet Server receives.
+func Test_RouteMonitoring(t *testing.T) {
+	routeMetric := func(t *testing.T, name string) uint64 {
+		t.Helper()
+		v, ok := monitoring.Default.Get("http_server.routes." + name).(*monitoring.Uint)
+		require.True(t, ok, "route metric %s not found", name)
+		value := v.Get()
+		return value
+	}
+	doRequest := func(t *testing.T, ctx context.Context, srv *tserver, method, path string) (int, http.Header) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, srv.baseURL()+path, nil)
+		require.NoError(t, err)
+		res, err := cleanhttp.DefaultClient().Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		return res.StatusCode, res.Header
+	}
+
+	type route struct {
+		metric   string
+		method   string
+		path     string
+		wantCode int
+	}
+
+	tests := []struct {
+		name          string
+		opAMPEnabled  bool
+		wantOpAMPCode int
+	}{{
+		name:          "with OpAMP enabled",
+		opAMPEnabled:  true,
+		wantOpAMPCode: http.StatusUnauthorized,
+	}, {
+		name:          "with OpAMP disabled",
+		opAMPEnabled:  false,
+		wantOpAMPCode: http.StatusNotFound,
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := startTestServer(t, t.Context(), policyData, func(cfg *config.Config) error {
+				cfg.Inputs[0].Server.Features.EnableOpAMP = tc.opAMPEnabled
+				// Allow one enroll request each hour so that the second request is rejected.
+				cfg.Inputs[0].Server.Limits.EnrollLimit = config.Limit{Interval: time.Hour, Burst: 1}
+				return nil
+			})
+			require.NoError(t, err)
+			ctx := testlog.SetLogger(t).WithContext(t.Context())
+			routes := []route{{
+				metric:   "status",
+				method:   http.MethodGet,
+				path:     "/api/status",
+				wantCode: http.StatusOK,
+			}, {
+				metric:   "opAMP",
+				method:   http.MethodPost,
+				path:     "/v1/opamp",
+				wantCode: tc.wantOpAMPCode,
+			}}
+
+			t.Run("route totals match the received requests", func(t *testing.T) {
+				const requests = 5
+				for _, r := range routes {
+					total := routeMetric(t, r.metric+".total")
+					for range requests {
+						code, _ := doRequest(t, ctx, srv, r.method, r.path)
+						require.Equal(t, r.wantCode, code, "%s %s", r.method, r.path)
+					}
+					count := routeMetric(t, r.metric+".total") - total
+					assert.Equal(t, uint64(requests), count, "%s route total", r.metric)
+				}
+			})
+
+			t.Run("every response goes through the request logger", func(t *testing.T) {
+				for _, r := range routes {
+					code, header := doRequest(t, ctx, srv, r.method, r.path)
+					require.Equal(t, r.wantCode, code, "%s %s", r.method, r.path)
+
+					requestID := header.Get(logger.HeaderRequestID)
+					assert.NotEmpty(t, requestID, "request ID of %s %s", r.method, r.path)
+				}
+			})
+
+			t.Run("rate limit rejections are counted and logged", func(t *testing.T) {
+				total := routeMetric(t, "enroll.total")
+				rejections := routeMetric(t, "enroll.limit_rate")
+				code, _ := doRequest(t, ctx, srv, http.MethodPost, "/api/fleet/agents/enroll")
+				require.NotEqual(t, http.StatusTooManyRequests, code)
+
+				code, header := doRequest(t, ctx, srv, http.MethodPost, "/api/fleet/agents/enroll")
+				require.Equal(t, http.StatusTooManyRequests, code)
+
+				requestID := header.Get(logger.HeaderRequestID)
+				assert.NotEmpty(t, requestID)
+
+				count := routeMetric(t, "enroll.total") - total
+				assert.Equal(t, uint64(2), count, "enroll route total")
+
+				rejectionCount := routeMetric(t, "enroll.limit_rate") - rejections
+				assert.Equal(t, uint64(1), rejectionCount, "enroll rate limit rejections")
+			})
+		})
+	}
 }

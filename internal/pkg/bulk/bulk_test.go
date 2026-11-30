@@ -12,16 +12,30 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TODO:
 // WithREfresh() options
 // Delete not found?
+
+const (
+	testIndex   = "testidx"
+	testStatus  = "200 OK"
+	testProto   = "HTTP/1.1"
+	testKWField = "kwval"
+	testKWValue = "funkycoldmedina"
+)
 
 type mockBulkTransport struct {
 }
@@ -96,8 +110,8 @@ func (m *mockBulkTransport) Perform(req *http.Request) (*http.Response, error) {
 	resp := &http.Response{
 		Request:    req,
 		StatusCode: 200,
-		Status:     "200 OK",
-		Proto:      "HTTP/1.1",
+		Status:     testStatus,
+		Proto:      testProto,
 		ProtoMajor: 1,
 		ProtoMinor: 1,
 		Body:       io.NopCloser(&body),
@@ -120,7 +134,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"create",
 			func(t *testing.T, ctx context.Context) {
-				id, err := bulker.Create(ctx, "testidx", "", []byte(`{"hey":"now"}`))
+				id, err := bulker.Create(ctx, testIndex, "", []byte(`{"hey":"now"}`))
 
 				if id != "" {
 					t.Error("Expected empty id on context cancel:", id)
@@ -134,7 +148,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"read",
 			func(t *testing.T, ctx context.Context) {
-				data, err := bulker.Read(ctx, "testidx", "11")
+				data, err := bulker.Read(ctx, testIndex, "11")
 
 				if data != nil {
 					t.Error("Expected empty data on context cancel:", data)
@@ -148,7 +162,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"update",
 			func(t *testing.T, ctx context.Context) {
-				err := bulker.Update(ctx, "testidx", "11", []byte(`{"now":"hey"}`))
+				err := bulker.Update(ctx, testIndex, "11", []byte(`{"now":"hey"}`))
 
 				if !errors.Is(err, context.Canceled) {
 					t.Error("Expected context cancel err: ", err)
@@ -158,7 +172,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"delete",
 			func(t *testing.T, ctx context.Context) {
-				err := bulker.Delete(ctx, "testidx", "11")
+				err := bulker.Delete(ctx, testIndex, "11")
 
 				if !errors.Is(err, context.Canceled) {
 					t.Error("Expected context cancel err: ", err)
@@ -168,7 +182,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"index",
 			func(t *testing.T, ctx context.Context) {
-				id, err := bulker.Index(ctx, "testidx", "", []byte(`{"hey":"now"}`))
+				id, err := bulker.Index(ctx, testIndex, "", []byte(`{"hey":"now"}`))
 
 				if id != "" {
 					t.Error("Expected empty id on context cancel:", id)
@@ -182,7 +196,21 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"search",
 			func(t *testing.T, ctx context.Context) {
-				res, err := bulker.Search(ctx, "testidx", []byte(`{"hey":"now"}`))
+				res, err := bulker.Search(ctx, testIndex, []byte(`{"hey":"now"}`))
+
+				if res != nil {
+					t.Error("Expected empty result on context cancel:", res)
+				}
+
+				if !errors.Is(err, context.Canceled) {
+					t.Error("Expected context cancel err: ", err)
+				}
+			},
+		},
+		{
+			"msearch",
+			func(t *testing.T, ctx context.Context) {
+				res, err := bulker.MSearch(ctx, []MultiOp{{Index: testIndex, Body: []byte(`{"hey":"now"}`)}})
 
 				if res != nil {
 					t.Error("Expected empty result on context cancel:", res)
@@ -196,7 +224,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"mcreate",
 			func(t *testing.T, ctx context.Context) {
-				res, err := bulker.MCreate(ctx, []MultiOp{{Index: "testidx", Body: []byte(`{"hey":"now"}`)}})
+				res, err := bulker.MCreate(ctx, []MultiOp{{Index: testIndex, Body: []byte(`{"hey":"now"}`)}})
 
 				if res != nil {
 					t.Error("Expected empty result on context cancel:", res)
@@ -210,7 +238,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"mindex",
 			func(t *testing.T, ctx context.Context) {
-				res, err := bulker.MIndex(ctx, []MultiOp{{Index: "testidx", Body: []byte(`{"hey":"now"}`)}})
+				res, err := bulker.MIndex(ctx, []MultiOp{{Index: testIndex, Body: []byte(`{"hey":"now"}`)}})
 
 				if res != nil {
 					t.Error("Expected empty result on context cancel:", res)
@@ -224,7 +252,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"mupdate",
 			func(t *testing.T, ctx context.Context) {
-				res, err := bulker.MUpdate(ctx, []MultiOp{{Index: "testidx", ID: "umm", Body: []byte(`{"hey":"now"}`)}})
+				res, err := bulker.MUpdate(ctx, []MultiOp{{Index: testIndex, ID: "umm", Body: []byte(`{"hey":"now"}`)}})
 
 				if res != nil {
 					t.Error("Expected empty result on context cancel:", res)
@@ -238,7 +266,7 @@ func TestCancelCtx(t *testing.T) {
 		{
 			"mdelete",
 			func(t *testing.T, ctx context.Context) {
-				res, err := bulker.MDelete(ctx, []MultiOp{{Index: "testidx", ID: "myid"}})
+				res, err := bulker.MDelete(ctx, []MultiOp{{Index: testIndex, ID: "myid"}})
 
 				if res != nil {
 					t.Error("Expected empty result on context cancel:", res)
@@ -315,7 +343,7 @@ func benchmarkMockBulk(b *testing.B, samples [][]byte) {
 		}
 	})
 
-	fieldUpdate := UpdateFields{"kwval": "funkycoldmedina"}
+	fieldUpdate := UpdateFields{testKWField: testKWValue}
 	fieldData, err := fieldUpdate.Marshal()
 	if err != nil {
 		b.Fatal(err)
@@ -389,4 +417,153 @@ func BenchmarkMockBulk(b *testing.B) {
 		}
 		b.Run(strconv.Itoa(n), bindFunc(n))
 	}
+}
+
+type performFunc func(*http.Request) (*http.Response, error)
+
+func (f performFunc) Perform(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestMSearch(t *testing.T) {
+	var (
+		errFirstFlushFailed  = errors.New("first flush failed")
+		errSecondFlushFailed = errors.New("second flush failed")
+	)
+
+	indices := map[string]struct {
+		body string
+		err  error
+	}{
+		"ok": {
+			body: `{"responses":[{"status":200,"hits":{"hits":[]}}],"took":1}`,
+		},
+		"rejected": {
+			body: `{"responses":[{"status":429,"error":{"type":"es_rejected_execution_exception","reason":"rejected"}}],"took":1}`,
+		},
+		"first-failed": {
+			err: errFirstFlushFailed,
+		},
+		"second-failed": {
+			err: errSecondFlushFailed,
+		},
+	}
+
+	tests := []struct {
+		name         string
+		indices      []string
+		wantStatuses []int
+		wantErrs     []error
+	}{
+		{
+			name:         "successful and rejected searches return no request error",
+			indices:      []string{"ok", "rejected"},
+			wantStatuses: []int{http.StatusOK, http.StatusTooManyRequests},
+		},
+		{
+			name:         "a failed request error is returned alongside per-search responses",
+			indices:      []string{"first-failed", "rejected"},
+			wantStatuses: []int{0, http.StatusTooManyRequests},
+			wantErrs:     []error{errFirstFlushFailed},
+		},
+		{
+			name:         "distinct errors from multiple failed requests are returned once each",
+			indices:      []string{"first-failed", "second-failed", "first-failed", "rejected"},
+			wantStatuses: []int{0, 0, 0, http.StatusTooManyRequests},
+			wantErrs:     []error{errFirstFlushFailed, errSecondFlushFailed},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				transport := performFunc(func(req *http.Request) (*http.Response, error) {
+					var meta struct {
+						Index string `json:"index"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&meta); err != nil {
+						return nil, err
+					}
+					if call := calls.Add(1); call > 1 {
+						// Stagger later flushes so earlier errors reach MSearch first.
+						time.Sleep(time.Duration(call-1) * time.Second)
+					}
+					res := indices[meta.Index]
+					if res.err != nil {
+						return nil, res.err
+					}
+					resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(res.body))}
+					return resp, nil
+				})
+				bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+				ctx := runBulker(t, bulker)
+
+				ops := make([]MultiOp, len(tt.indices))
+				for i, index := range tt.indices {
+					ops[i] = MultiOp{Index: index, Body: []byte(`{}`)}
+				}
+				// WithFlushAfter(1) sends each search in its own request.
+				items, err := bulker.MSearch(ctx, ops, WithFlushAfter(1))
+				if len(tt.wantErrs) == 0 {
+					require.NoError(t, err, "MSearch returned unexpected error")
+				}
+				for _, wantErr := range tt.wantErrs {
+					require.ErrorIs(t, err, wantErr, "MSearch must return error %v", wantErr)
+					errCount := strings.Count(err.Error(), wantErr.Error())
+					assert.Equal(t, 1, errCount, "error %q must not be repeated in %q", wantErr, err)
+				}
+				require.Len(t, items, len(ops), "MSearch must return one item per search")
+				statuses := make([]int, len(items))
+				for i, item := range items {
+					statuses[i] = item.Status
+					wantReqErr := indices[tt.indices[i]].err
+					if wantReqErr == nil {
+						assert.NoError(t, item.RequestError, "items[%d] must not have a request error", i)
+					} else {
+						assert.ErrorIs(t, item.RequestError, wantReqErr, "items[%d] request error", i)
+					}
+				}
+				assert.ElementsMatch(t, tt.wantStatuses, statuses, "unexpected search response statuses")
+			})
+		})
+	}
+}
+
+// TestMSearchFlushAfter verifies that the searches are sent as soon as the number of searches
+// given to WithFlushAfter are queued, without waiting for the flush interval.
+func TestMSearchFlushAfter(t *testing.T) {
+	ops := []MultiOp{
+		{Index: testIndex, Body: []byte(`{}`)},
+		{Index: testIndex, Body: []byte(`{}`)},
+	}
+	bulker := NewBulker(&fixedTransport{body: msearchResponse(len(ops))}, nil, WithFlushInterval(time.Hour))
+	ctx := runBulker(t, bulker)
+
+	searchCtx, cancelSearch := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelSearch()
+	items, err := bulker.MSearch(searchCtx, ops, WithFlushAfter(len(ops)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != len(ops) {
+		t.Fatalf("got %d items, want %d", len(items), len(ops))
+	}
+}
+
+// runBulker runs the bulker until the end of the test and returns its context.
+func runBulker(t *testing.T, bulker *Bulker) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := bulker.Run(ctx); !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+	return ctx
 }
