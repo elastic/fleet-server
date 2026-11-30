@@ -15,11 +15,7 @@ entries:
         autoscaling decisions elsewhere (e.g. fleet-controller's EPA configuration).
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7330
       issue: []
       impact: ""
       action: ""
@@ -39,11 +35,7 @@ entries:
         until the next key rotation.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7416
       issue: []
       impact: ""
       action: ""
@@ -56,11 +48,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7499
       issue: []
       impact: ""
       action: ""
@@ -73,11 +61,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7534
       issue: []
       impact: ""
       action: ""
@@ -115,11 +99,7 @@ entries:
       description: Adds an ordered sources field to upgrade actions for multiple upgrade artifact source URIs. The existing source_uri setting is deprecated but remains supported for backward compatibility.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7682
       issue: []
       impact: ""
       action: ""
@@ -135,11 +115,7 @@ entries:
         on its next check-in — so WARN is the appropriate level.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7696
       issue: []
       impact: ""
       action: ""
@@ -154,11 +130,7 @@ entries:
         This includes API key lifecycle when output_permissions is provided for the managed endpoint, and secrets injection into the exporter config.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7821
       issue: []
       impact: ""
       action: ""
@@ -175,11 +147,7 @@ entries:
         remotely restart an Elastic Agent.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7894
       issue: []
       impact: ""
       action: ""
@@ -192,11 +160,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/8119
       issue: []
       impact: ""
       action: ""
@@ -211,11 +175,7 @@ entries:
         them to their events.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/7951
       issue:
         - https://github.com/elastic/fleet-server/issues/7321
       impact: ""
@@ -233,12 +193,9 @@ entries:
         of ghost agents appearing during large-scale enrollment bursts.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
-      issue: []
+        - https://github.com/elastic/fleet-server/pull/7945
+      issue:
+        - https://github.com/elastic/fleet-server/issues/7741
       impact: ""
       action: ""
       timestamp: 1790865432
@@ -257,11 +214,7 @@ entries:
         unchanged.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/8000
       issue:
         - https://github.com/elastic/fleet-server/issues/7999
       impact: ""
@@ -284,11 +237,7 @@ entries:
         their own.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/8095
       issue: []
       impact: ""
       action: ""
@@ -306,12 +255,9 @@ entries:
         reference instead of the secret value.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
-      issue: []
+        - https://github.com/elastic/fleet-server/pull/8202
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8103
       impact: ""
       action: ""
       timestamp: 1793193137
@@ -326,11 +272,7 @@ entries:
         Fleet Server could not find or when many agents checked in at the same time.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/8255
       issue:
         - https://github.com/elastic/fleet-server/issues/8147
       impact: ""
@@ -344,11 +286,7 @@ entries:
       description: When the OpAMP endpoint was enabled, Fleet Server counted each API request two times in the active and total route metrics. Requests that a route limit rejected did not show in the request log or in APM. Fleet Server now counts each request one time and logs and traces rejected requests like other responses.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8212
-        - https://github.com/elastic/fleet-server/pull/7339
-        - https://github.com/elastic/fleet-server/pull/8347
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8400
+        - https://github.com/elastic/fleet-server/pull/8292
       issue: []
       impact: ""
       action: ""
