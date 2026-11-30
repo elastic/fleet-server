@@ -125,6 +125,34 @@ func TestNewPolicyDataFromParsedPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "null output permissions become nil",
+			pp: &policy.ParsedPolicy{
+				Policy: model.Policy{
+					Data: &model.PolicyData{
+						ID:                "policy-null-perms",
+						OutputPermissions: json.RawMessage(`null`),
+					},
+				},
+			},
+			want: PolicyData{
+				Id: "policy-null-perms",
+			},
+		},
+		{
+			name: "whitespace-padded null output permissions become nil",
+			pp: &policy.ParsedPolicy{
+				Policy: model.Policy{
+					Data: &model.PolicyData{
+						ID:                "policy-padded-null-perms",
+						OutputPermissions: json.RawMessage(" \t null \n "),
+					},
+				},
+			},
+			want: PolicyData{
+				Id: "policy-padded-null-perms",
+			},
+		},
+		{
 			name: "nil service pipeline entry becomes zero pipeline",
 			pp: &policy.ParsedPolicy{
 				Policy: model.Policy{

@@ -5,6 +5,9 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	"github.com/elastic/fleet-server/v7/internal/pkg/policy"
 )
@@ -34,7 +37,7 @@ func NewPolicyDataFromParsedPolicy(pp *policy.ParsedPolicy) PolicyData {
 		Fleet:             src.Fleet,
 		Id:                src.ID,
 		Inputs:            src.Inputs,
-		OutputPermissions: src.OutputPermissions,
+		OutputPermissions: normalizeOutputPermissions(src.OutputPermissions),
 		Outputs:           outputs,
 		Processors:        src.Processors,
 		Receivers:         src.Receivers,
@@ -43,6 +46,14 @@ func NewPolicyDataFromParsedPolicy(pp *policy.ParsedPolicy) PolicyData {
 		Signed:            signed,
 	}
 	return data
+}
+
+func normalizeOutputPermissions(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return raw
 }
 
 func newOtelConfigService(src *model.Service) *OtelConfigService {
