@@ -1,1 +1,69 @@
-bm90aWZ5OgogIC0gc2xhY2s6CiAgICAgIGNoYW5uZWxzOgogICAgICAgIC0gIiNpbmdlc3Qtbm90aWZpY2F0aW9ucyIKICAgICAgbWVzc2FnZTogIjwhc3VidGVhbV5TMDFMUzRTMTRGUHxhZ2VudC10ZWFtPiBWZXJzaW9uIGJ1bXAgdG8gJHtORVdfVkVSU0lPTn0g4oCUICR7QlVJTERLSVRFX0JVSUxEX1VSTH0iCiAgaWY6IChidWlsZC5icmFuY2ggPT0gJ21haW4nIHx8IGJ1aWxkLmJyYW5jaCA9fiAvXlswLTldKy5bMC05eF0rXCQvKSAmJiAoYnVpbGQuc3RhdGUgPT0gJ3Bhc3NlZCcgfHwgYnVpbGQuc3RhdGUgPT0gJ2ZhaWxlZCcpCgpzdGVwczoKICAtIGxhYmVsOiAiOnNsYWNrOiBOb3RpZnkgdGVhbSB2ZXJzaW9uIGJ1bXAgc3RhcnRlZCIKICAgIGlmOiBidWlsZC5icmFuY2ggPT0gJ21haW4nIHx8IGJ1aWxkLmJyYW5jaCA9fiAvXlswLTldKy5bMC05eF0rXCQvCiAgICBjb21tYW5kOiBlY2hvICJWZXJzaW9uIGJ1bXAgc3RhcnRlZCIKICAgIG5vdGlmeToKICAgICAgLSBzbGFjazoKICAgICAgICAgIGNoYW5uZWxzOgogICAgICAgICAgICAtICIjaW5nZXN0LW5vdGlmaWNhdGlvbnMiCiAgICAgICAgICBtZXNzYWdlOiAiPCFzdWJ0ZWFtXlMwMUxTNFMxNEZQfGFnZW50LXRlYW0+IFZlcnNpb24gYnVtcCB0byAke05FV19WRVJTSU9OfSBzdGFydGVkIOKAlCAke0JVSUxES0lURV9CVUlMRF9VUkx9IgoKICAjIFBoYXNlIDM6IHRyaWdnZXIgaW5nZXN0LWRldiByZWxlYXNlIGF1dG9tYXRpb24gZm9yIHRoaXMgcmVwb3NpdG9yeSBvbmx5LgogICMgT3JjaGVzdHJhdG9yIGVudjogTkVXX1ZFUlNJT04sIEJSQU5DSCwgUkVQTywgV09SS0ZMT1cgKHBhdGNofG1pbm9yfG1ham9yKS4KICAtIHRyaWdnZXI6IGluZ2VzdC1kZXYtcGlwZWxpbmUtcmVsZWFzZS1taW5vci1tYWpvcgogICAga2V5OiBidW1wLXZlcnNpb24tbWlub3ItbWFqb3IKICAgIGxhYmVsOiAiOnJvY2tldDogVHJpZ2dlciBpbmdlc3QtZGV2IG1pbm9yL21ham9yIHJlbGVhc2UiCiAgICBpZjogYnVpbGQuZW52KCJXT1JLRkxPVyIpID09ICJtaW5vciIgfHwgYnVpbGQuZW52KCJXT1JLRkxPVyIpID09ICJtYWpvciIKICAgIGJ1aWxkOgogICAgICBicmFuY2g6ICJtYWluIgogICAgICBtZXNzYWdlOiAiVmVyc2lvbiBidW1wIGZsZWV0LXNlcnZlciB0byAke05FV19WRVJTSU9OfSAoJHtXT1JLRkxPV30pIgogICAgICBlbnY6CiAgICAgICAgUkVQT1NJVE9SWTogImZsZWV0LXNlcnZlciIKICAgICAgICBSRUxFQVNFX1RZUEU6ICIke1dPUktGTE9XfSIKICAgICAgICBDVVJSRU5UX1JFTEVBU0U6ICIke05FV19WRVJTSU9OfSIKICAgICAgICBESVNBQkxFX0RFVl9JU1NVRTogInRydWUiCiAgICAgICAgUkVWSUVXRVJTOiAiZWxhc3RpYy9lbGFzdGljLWFnZW50LXJlbGVhc2UiCgogIC0gdHJpZ2dlcjogaW5nZXN0LWRldi1waXBlbGluZS1yZWxlYXNlLXBhdGNoCiAgICBrZXk6IGJ1bXAtdmVyc2lvbi1wYXRjaAogICAgbGFiZWw6ICI6cm9ja2V0OiBUcmlnZ2VyIGluZ2VzdC1kZXYgcGF0Y2ggcmVsZWFzZSIKICAgIGlmOiBidWlsZC5lbnYoIldPUktGTE9XIikgPT0gInBhdGNoIgogICAgYnVpbGQ6CiAgICAgIGJyYW5jaDogIm1haW4iCiAgICAgIG1lc3NhZ2U6ICJWZXJzaW9uIGJ1bXAgZmxlZXQtc2VydmVyIHRvICR7TkVXX1ZFUlNJT059IChwYXRjaCkiCiAgICAgIGVudjoKICAgICAgICBSRVBPU0lUT1JZOiAiZmxlZXQtc2VydmVyIgogICAgICAgIENVUlJFTlRfUkVMRUFTRTogIiR7TkVXX1ZFUlNJT059IgogICAgICAgIERJU0FCTEVfREVWX0lTU1VFOiAidHJ1ZSIKICAgICAgICBSRVZJRVdFUlM6ICJlbGFzdGljL2VsYXN0aWMtYWdlbnQtcmVsZWFzZSIKCiAgLSB3YWl0OgoKICAtIGxhYmVsOiAiRmV0Y2ggRFJBIEFydGlmYWN0cyIKICAgIGtleTogZmV0Y2gtZHJhLWFydGlmYWN0cwogICAgYWdlbnRzOgogICAgICBpbWFnZTogZG9ja2VyLmVsYXN0aWMuY28vcmVsZWFzZS1lbmcvd29sZmktYnVpbGQtZXNzZW50aWFsLXJlbGVhc2UtZW5nOmxhdGVzdAogICAgICBjcHU6IDIKICAgICAgbWVtb3J5OiA0RwogICAgICBlcGhlbWVyYWxTdG9yYWdlOiAxMEcKICAgIHRpbWVvdXRfaW5fbWludXRlczogNDgwCiAgICByZXRyeToKICAgICAgYXV0b21hdGljOgogICAgICAgIC0gZXhpdF9zdGF0dXM6ICIqIgogICAgICAgICAgbGltaXQ6IDIKICAgICAgbWFudWFsOgogICAgICAgIHBlcm1pdF9vbl9wYXNzZWQ6IHRydWUKCiAgICBwbHVnaW5zOgogICAgICAtIGVsYXN0aWMvdmVyc2lvbi1idW1wLWRyYSN2MS4wLjA6CiAgICAgICAgICBwcm9kdWN0OiAiZmxlZXQtc2VydmVyIgogICAgICAgICAgdmVyc2lvbjogIiR7TkVXX1ZFUlNJT059IgogICAgICAgICAgd29ya2Zsb3c6ICIke1dPUktGTE9XfSIKICAgICAgICAgIHBvbGxpbmdfaW50ZXJ2YWw6IDMwCg==
+notify:
+  - slack:
+      channels:
+        - "#ingest-notifications"
+      message: "<!subteam^S01LS4S14FP|agent-team> Version bump to ${NEW_VERSION} — ${BUILDKITE_BUILD_URL}"
+    if: (build.branch == 'main' || build.branch =~ /^[0-9]+\.[0-9x]+\$/) && (build.state == 'passed' || build.state == 'failed')
+
+steps:
+  - label: ":slack: Notify team version bump started"
+    if: build.branch == 'main' || build.branch =~ /^[0-9]+\.[0-9x]+\$/
+    command: echo "Version bump started"
+    notify:
+      - slack:
+          channels:
+            - "#ingest-notifications"
+          message: "<!subteam^S01LS4S14FP|agent-team> Version bump to ${NEW_VERSION} started — ${BUILDKITE_BUILD_URL}"
+
+  # Phase 3: trigger ingest-dev release automation for this repository only.
+  # Orchestrator env: NEW_VERSION, BRANCH, REPO, WORKFLOW (patch|minor|major).
+  - trigger: ingest-dev-pipeline-release-minor-major
+    key: bump-version-minor-major
+    label: ":rocket: Trigger ingest-dev minor/major release"
+    if: build.env("WORKFLOW") == "minor" || build.env("WORKFLOW") == "major"
+    build:
+      branch: "main"
+      message: "Version bump fleet-server to ${NEW_VERSION} (${WORKFLOW})"
+      env:
+        REPOSITORY: "fleet-server"
+        RELEASE_TYPE: "${WORKFLOW}"
+        CURRENT_RELEASE: "${NEW_VERSION}"
+        DISABLE_DEV_ISSUE: "true"
+        REVIEWERS: "elastic/elastic-agent-release"
+
+  - trigger: ingest-dev-pipeline-release-patch
+    key: bump-version-patch
+    label: ":rocket: Trigger ingest-dev patch release"
+    if: build.env("WORKFLOW") == "patch"
+    build:
+      branch: "main"
+      message: "Version bump fleet-server to ${NEW_VERSION} (patch)"
+      env:
+        REPOSITORY: "fleet-server"
+        CURRENT_RELEASE: "${NEW_VERSION}"
+        DISABLE_DEV_ISSUE: "true"
+        REVIEWERS: "elastic/elastic-agent-release"
+
+  - wait:
+
+  - label: "Fetch DRA Artifacts"
+    key: fetch-dra-artifacts
+    agents:
+      image: docker.elastic.co/release-eng/wolfi-build-essential-release-eng:latest
+      cpu: 2
+      memory: 4G
+      ephemeralStorage: 10G
+    timeout_in_minutes: 480
+    retry:
+      automatic:
+        - exit_status: "*"
+          limit: 2
+      manual:
+        permit_on_passed: true
+
+    plugins:
+      - elastic/version-bump-dra#v1.0.0:
+          product: "fleet-server"
+          version: "${NEW_VERSION}"
+          workflow: "${WORKFLOW}"
+          polling_interval: 30
