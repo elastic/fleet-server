@@ -95,3 +95,28 @@ func TestUpgradeOutcomeErrorFor(t *testing.T) {
 	assert.Empty(t, rolledBack.errorFor(rollbackRequest), "the action asked for the rollback")
 	assert.Empty(t, upgradeOutcome{}.errorFor(upgrade), "success")
 }
+
+func TestUpgradeStartedAtBelongsTo(t *testing.T) {
+	action := &model.Action{Timestamp: "2026-01-01T12:00:00Z"}
+
+	tests := []struct {
+		name      string
+		startedAt string
+		action    *model.Action
+		want      bool
+	}{
+		{"same timestamp as the action, as Kibana writes it", "2026-01-01T12:00:00Z", action, true},
+		{"older than the action", "2025-12-31T00:00:00Z", action, true},
+		{"newer than the action, a later upgrade", "2026-01-02T00:00:00Z", action, false},
+		{"one second newer than the action", "2026-01-01T12:00:01Z", action, false},
+		{"not set", "", action, true},
+		{"action not found", "2026-01-02T00:00:00Z", nil, true},
+		{"action without a timestamp", "2026-01-02T00:00:00Z", &model.Action{}, true},
+		{"unparseable upgrade_started_at", "yesterday", action, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, upgradeStartedAtBelongsTo(tc.startedAt, tc.action))
+		})
+	}
+}

@@ -128,8 +128,8 @@ func rollbackError(m *UpgradeDetails_Metadata) string {
 }
 
 // createUpgradeResult creates the UPGRADE action result for the agent (no refresh, an existing
-// result is not an error).
-func (ct *CheckinT) createUpgradeResult(ctx context.Context, agent *model.Agent, actionID string, outcome upgradeOutcome) error {
+// result is not an error). It returns the UPGRADE action, nil if it was not found.
+func (ct *CheckinT) createUpgradeResult(ctx context.Context, agent *model.Agent, actionID string, outcome upgradeOutcome) (*model.Action, error) {
 	span, ctx := apm.StartSpan(ctx, "Create upgrade result", "update")
 	span.Context.SetLabel("action_id", actionID)
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
@@ -140,7 +140,7 @@ func (ct *CheckinT) createUpgradeResult(ctx context.Context, agent *model.Agent,
 	// when the outcome is known, so the extra read is cheap.
 	actions, err := dl.FindAction(ctx, ct.bulker, actionID)
 	if err != nil {
-		return fmt.Errorf("unable to find upgrade action %q: %w", actionID, err)
+		return nil, fmt.Errorf("unable to find upgrade action %q: %w", actionID, err)
 	}
 	var action *model.Action
 	if len(actions) > 0 {
@@ -157,5 +157,27 @@ func (ct *CheckinT) createUpgradeResult(ctx context.Context, agent *model.Agent,
 	if action != nil {
 		result.Namespaces = action.Namespaces
 	}
-	return dl.CreateActionResult(ctx, ct.bulker, result)
+	return action, dl.CreateActionResult(ctx, ct.bulker, result)
+}
+
+// upgradeStartedAtBelongsTo reports whether the agent's upgrade_started_at belongs to the action
+// (or to an older one), and so may be cleared once the action's outcome is recorded. A newer value
+// belongs to a later upgrade that was scheduled while the agent still reports this action's
+// upgrade_details, and must be kept. upgrade_started_at carries no action id, but Kibana writes the
+// same timestamp to it and to the action's @timestamp, so the two can be compared without any state
+// or Fleet Server clock. When either cannot be read, the value is treated as belonging to the
+// action, so an agent cannot be left showing as updating.
+func upgradeStartedAtBelongsTo(startedAt string, action *model.Action) bool {
+	if startedAt == "" || action == nil {
+		return true
+	}
+	started, err := time.Parse(time.RFC3339, startedAt)
+	if err != nil {
+		return true
+	}
+	created, err := time.Parse(time.RFC3339, action.Timestamp)
+	if err != nil {
+		return true
+	}
+	return !started.After(created)
 }

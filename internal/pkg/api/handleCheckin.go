@@ -829,12 +829,16 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 		// upgrade_started_at is cleared only once the result exists, so a stored terminal state
 		// whose upgrade_started_at is still set has no result yet. The agent keeps reporting the
 		// terminal state on later check-ins, which must not create the result again once settled.
+		// A set upgrade_started_at can also belong to a later upgrade that was scheduled while the
+		// agent still reports this one: creating the (existing) result again is harmless, and the
+		// timestamp is kept.
 		settled := agent.UpgradeDetails != nil && agent.UpgradeDetails.ActionID == details.ActionId &&
 			agent.UpgradeDetails.State == string(details.State) && agent.UpgradeStartedAt == ""
+		var action *model.Action
 		if details.ActionId != "" && !settled {
-			resultErr = ct.createUpgradeResult(ctx, agent, details.ActionId, outcome)
+			action, resultErr = ct.createUpgradeResult(ctx, agent, details.ActionId, outcome)
 		}
-		if resultErr == nil {
+		if resultErr == nil && upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
 			doc[dl.FieldUpgradeStartedAt] = nil
 		}
 	}
@@ -899,9 +903,12 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	defer span.End()
 	// A stored upgrade_details.action_id means the ack was (or will be) a no-op, so the result is
 	// recorded here once the outcome of the stored upgrade is known.
+	var action *model.Action
 	if ud := agent.UpgradeDetails; ud != nil && ud.ActionID != "" {
 		if outcome, ok := noDetailsOutcome(agent, ver); ok {
-			if err := ct.createUpgradeResult(ctx, agent, ud.ActionID, outcome); err != nil {
+			var err error
+			action, err = ct.createUpgradeResult(ctx, agent, ud.ActionID, outcome)
+			if err != nil {
 				// Do not fail the check-in (the agent must still report its health and receive
 				// actions), and keep the stored upgrade_details so the next check-in tries again.
 				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, ud.ActionID).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
@@ -911,10 +918,12 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	}
 	// Checkin had no upgrade_details but agent either had stored details (normal upgrade path) or
 	// changed version without intermediate details (fast upgrade race). Treat as successful upgrade.
-	doc := bulk.UpdateFields{
-		dl.FieldUpgradeDetails:   nil,
-		dl.FieldUpgradeStartedAt: nil,
-		dl.FieldUpgradedAt:       time.Now().UTC().Format(time.RFC3339),
+	doc := bulk.UpdateFields{dl.FieldUpgradeDetails: nil}
+	// A later upgrade scheduled while the agent still reported the completed one owns
+	// upgrade_started_at, and must keep showing as updating.
+	if upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
+		doc[dl.FieldUpgradeStartedAt] = nil
+		doc[dl.FieldUpgradedAt] = time.Now().UTC().Format(time.RFC3339)
 	}
 	body, err := doc.Marshal()
 	if err != nil {

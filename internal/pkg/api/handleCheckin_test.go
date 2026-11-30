@@ -525,6 +525,29 @@ func TestProcessUpgradeDetails(t *testing.T) {
 		v, ok := d.Doc[dl.FieldUpgradeStartedAt]
 		return ok && v == nil
 	})
+	// withResultAt serves the upgrade action created at actionCreatedAt (Kibana also writes that
+	// timestamp to the agent's upgrade_started_at) and expects the result without an error.
+	withResultAt := func(actionCreatedAt string) func(*ftesting.MockBulk) {
+		return func(mBulk *ftesting.MockBulk) {
+			mBulk.On("Search", mock.Anything, dl.FleetActions, mock.Anything, mock.Anything).Return(
+				&es.ResultT{Hits: []es.HitT{{Source: []byte(`{"action_id": "test-action", "namespaces": ["default"], "@timestamp": "` + actionCreatedAt + `"}`)}}}, nil).Once()
+			mBulk.On("Create", mock.Anything, dl.FleetActionsResults, "test-action:doc-ID", mock.Anything, mock.Anything).Return("", nil).Once()
+		}
+	}
+	// updateClearsDetailsOnly matches an agent update that clears the stored upgrade_details but
+	// keeps upgrade_started_at, and does not set upgraded_at.
+	updateClearsDetailsOnly := mock.MatchedBy(func(p []byte) bool {
+		d := struct {
+			Doc map[string]any `json:"doc"`
+		}{}
+		if err := json.Unmarshal(p, &d); err != nil {
+			return false
+		}
+		details, hasDetails := d.Doc[dl.FieldUpgradeDetails]
+		_, clearsStartedAt := d.Doc[dl.FieldUpgradeStartedAt]
+		_, setsUpgradedAt := d.Doc[dl.FieldUpgradedAt]
+		return hasDetails && details == nil && !clearsStartedAt && !setsUpgradedAt
+	})
 	// updateKeepsStartedAt matches an agent update that stores the details without clearing
 	// upgrade_started_at.
 	updateKeepsStartedAt := mock.MatchedBy(func(p []byte) bool {
@@ -1255,6 +1278,24 @@ func TestProcessUpgradeDetails(t *testing.T) {
 			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_WATCHING"}},
 			details: nil,
 			bulk:    bulkOf(withResultError), // no update: the details are cleared once the result exists
+			cache:   emptyCache,
+			err:     nil,
+		}, {
+			name:  "upgrade failed re-reported while a later upgrade is scheduled keeps that upgrade_started_at",
+			agent: &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-02T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_FAILED"}},
+			details: &UpgradeDetails{
+				ActionId: "test-action",
+				State:    UpgradeDetailsStateUPGFAILED,
+				Metadata: &UpgradeDetails_Metadata{json.RawMessage(`{"error_msg":"failed"}`)},
+			},
+			bulk:  bulkOf(withResultAt("2026-01-01T00:00:00Z"), withUpdate(updateKeepsStartedAt)),
+			cache: actionInCache,
+			err:   nil,
+		}, {
+			name:    "checkin details nil keeps the upgrade_started_at of a later upgrade scheduled after the completed one",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-02T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_WATCHING"}},
+			details: nil,
+			bulk:    bulkOf(withResultAt("2026-01-01T00:00:00Z"), withUpdate(updateClearsDetailsOnly)),
 			cache:   emptyCache,
 			err:     nil,
 		}, {

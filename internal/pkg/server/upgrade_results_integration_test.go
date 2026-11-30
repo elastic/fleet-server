@@ -182,6 +182,36 @@ func Test_Upgrade_Results(t *testing.T) {
 		require.Len(t, u.results(), 1, "the no-details check-in must not create another result")
 	})
 
+	t.Run("late report of a settled upgrade keeps the upgrade_started_at of a later upgrade", func(t *testing.T) {
+		u := newUpgradeTest(t, ctx, srv)
+
+		u.checkin(api.UpgradeDetailsStateUPGFAILED, map[string]any{"failed_state": "UPG_EXTRACTING", "error_msg": "extract failed"})
+		u.waitResults()
+		require.Empty(t, u.agent().UpgradeStartedAt)
+
+		// Kibana schedules another upgrade, which the agent has not received yet: it still reports
+		// the failed one.
+		u.startLaterUpgrade()
+		u.checkin(api.UpgradeDetailsStateUPGFAILED, map[string]any{"failed_state": "UPG_EXTRACTING", "error_msg": "extract failed"})
+		require.Len(t, u.results(), 1)
+		require.NotEmpty(t, u.agent().UpgradeStartedAt, "the later upgrade must keep showing as updating")
+	})
+
+	t.Run("completed upgrade keeps the upgrade_started_at of a later upgrade", func(t *testing.T) {
+		u := newUpgradeTest(t, ctx, srv)
+
+		u.checkin(api.UpgradeDetailsStateUPGWATCHING, nil)
+		u.startLaterUpgrade()
+		u.checkinNoDetails() // the watch period ended while the later upgrade is pending
+		res := u.waitResults()
+		require.Empty(t, res[0].Error)
+
+		agent := u.agent()
+		require.NotEmpty(t, agent.UpgradeStartedAt, "the later upgrade must keep showing as updating")
+		require.Empty(t, agent.UpgradedAt)
+		require.Nil(t, agent.UpgradeDetails)
+	})
+
 	t.Run("rolled back upgrade without a reason", func(t *testing.T) {
 		u := newUpgradeTest(t, ctx, srv)
 
@@ -263,6 +293,7 @@ type upgradeTest struct {
 	agentID  string
 	key      string
 	actionID string
+	created  string // when Kibana created the action, also written to the agent's upgrade_started_at
 }
 
 func newUpgradeTest(t *testing.T, ctx context.Context, srv *tserver) *upgradeTest {
@@ -291,6 +322,7 @@ func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, dat
 		agentID:  resp.Item.Id,
 		key:      resp.Item.AccessApiKey,
 		actionID: uuid.Must(uuid.NewV4()).String(),
+		created:  time.Now().UTC().Format(time.RFC3339),
 	}
 
 	CreateActionDocument(t, ctx, srv, model.Action{
@@ -300,11 +332,12 @@ func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, dat
 		Type:       string(api.UPGRADE),
 		Data:       json.RawMessage(data),
 		Namespaces: []string{"default"},
+		Timestamp:  u.created,
 	})
 	u.refresh(".fleet-actions")
 
-	// Kibana marks the agent as updating when it creates the UPGRADE action.
-	body, err := bulk.UpdateFields{dl.FieldUpgradeStartedAt: time.Now().UTC().Format(time.RFC3339)}.Marshal()
+	// Kibana marks the agent as updating when it creates the UPGRADE action, with the same timestamp.
+	body, err := bulk.UpdateFields{dl.FieldUpgradeStartedAt: u.created}.Marshal()
 	require.NoError(t, err)
 	require.NoError(t, srv.bulker.Update(ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
 	return u
@@ -323,6 +356,16 @@ func (u *upgradeTest) checkin(state api.UpgradeDetailsState, metadata map[string
 		details["metadata"] = metadata
 	}
 	u.send(details)
+}
+
+// startLaterUpgrade marks the agent as updating for a later upgrade, as Kibana does when it creates
+// the action, without clearing the upgrade_details of this one.
+func (u *upgradeTest) startLaterUpgrade() {
+	u.t.Helper()
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	body, err := bulk.UpdateFields{dl.FieldUpgradeStartedAt: later, dl.FieldUpgradedAt: nil}.Marshal()
+	require.NoError(u.t, err)
+	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
 }
 
 // storeUpgradeDetails stores upgrade_details in the given state on the agent, as left by a check-in
