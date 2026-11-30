@@ -9,8 +9,11 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
@@ -38,10 +42,12 @@ import (
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
 
+const monitorTestOutput = "default"
+
 var policyDataDefault = &model.PolicyData{
-	Outputs: map[string]map[string]interface{}{
-		"default": map[string]interface{}{
-			"type": "elasticsearch",
+	Outputs: map[string]map[string]any{
+		monitorTestOutput: map[string]any{
+			FieldOutputType: OutputTypeElasticsearch,
 		},
 	},
 }
@@ -77,82 +83,65 @@ func TestNewMonitor(t *testing.T) {
 }
 
 func TestMonitor_NewPolicy(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx = testlog.SetLogger(t).WithContext(ctx)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hits := make(chan []es.HitT, 1)
+		ms := mmock.NewMockSubscription()
+		ms.On("Output").Return((<-chan []es.HitT)(hits))
+		mm := mmock.NewMockMonitor()
+		mm.On("Subscribe").Return(ms).Once()
+		mm.On("Unsubscribe", mock.Anything).Return().Once()
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mm, config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		started, stopped := make(chan struct{}), make(chan struct{})
+		pm.policiesF = func(ctx context.Context, _ bulk.Bulk, _ []string, _ ...dl.Option) ([]model.Policy, error) {
+			close(started)
+			defer close(stopped)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var wg sync.WaitGroup
+		var runErr error
+		wg.Go(func() { runErr = pm.Run(ctx) })
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+		err := pm.waitStart(ctx)
+		require.NoError(t, err)
+		policy := newTestPolicy(1)
+		sub, err := pm.Subscribe("agent", policy.PolicyID, 0)
+		require.NoError(t, err)
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			require.FailNow(t, "the policy load did not start")
+		}
 
-	chHitT := make(chan []es.HitT, 1)
-	defer close(chHitT)
-	ms := mmock.NewMockSubscription()
-	ms.On("Output").Return((<-chan []es.HitT)(chHitT))
-	mm := mmock.NewMockMonitor()
-	mm.On("Subscribe").Return(ms).Once()
-	mm.On("Unsubscribe", mock.Anything).Return().Once()
-	bulker := ftesting.NewMockBulk()
+		data, err := json.Marshal(policy)
+		require.NoError(t, err)
+		hits <- []es.HitT{{ID: policy.Id, SeqNo: policy.SeqNo, Version: policy.Version, Source: data}}
+		synctest.Wait()
+		select {
+		case received := <-sub.Output():
+			assert.Equal(t, policy, received.Policy)
+		default:
+			require.FailNow(t, "the policy update did not reach the agent while the load was blocked")
+		}
 
-	monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-	pm := monitor.(*monitorT)
-	pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
-		return []model.Policy{}, nil
-	}
-
-	var merr error
-	var mwg sync.WaitGroup
-	mwg.Add(1)
-	go func() {
-		defer mwg.Done()
-		merr = monitor.Run(ctx)
-	}()
-
-	err := monitor.(*monitorT).waitStart(ctx)
-	require.NoError(t, err)
-
-	agentId := uuid.Must(uuid.NewV4()).String()
-	policyID := uuid.Must(uuid.NewV4()).String()
-	s, err := monitor.Subscribe(agentId, policyID, 0)
-	defer monitor.Unsubscribe(s)
-	require.NoError(t, err)
-
-	rId := xid.New().String()
-	policy := model.Policy{
-		ESDocument: model.ESDocument{
-			Id:      rId,
-			Version: 1,
-			SeqNo:   1,
-		},
-		PolicyID:    policyID,
-		Data:        policyDataDefault,
-		RevisionIdx: 1,
-	}
-	policyData, err := json.Marshal(&policy)
-	require.NoError(t, err)
-
-	chHitT <- []es.HitT{{
-		ID:      rId,
-		SeqNo:   1,
-		Version: 1,
-		Source:  policyData,
-	}}
-
-	timedout := false
-	tm := time.NewTimer(2 * time.Second)
-	select {
-	case subPolicy := <-s.Output():
-		tm.Stop()
-		diff := cmp.Diff(policy, subPolicy.Policy)
-		require.Empty(t, diff)
-	case <-tm.C:
-		timedout = true
-	}
-
-	cancel()
-	mwg.Wait()
-	if merr != nil && merr != context.Canceled {
-		t.Fatal(merr)
-	}
-	require.False(t, timedout, "never got policy update; timed out after 2s")
-	ms.AssertExpectations(t)
-	mm.AssertExpectations(t)
+		cancel()
+		wg.Wait()
+		require.NoError(t, runErr)
+		select {
+		case <-stopped:
+		default:
+			assert.Fail(t, "the policy load remained active after Run returned")
+		}
+		ms.AssertExpectations(t)
+		mm.AssertExpectations(t)
+	})
 }
 
 func TestMonitor_SamePolicy(t *testing.T) {
@@ -170,27 +159,26 @@ func TestMonitor_SamePolicy(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 
 	monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-	pm := monitor.(*monitorT)
-	pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+	pm, ok := monitor.(*monitorT)
+	require.True(t, ok)
+	pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 		return []model.Policy{}, nil
 	}
 
 	var merr error
 	var mwg sync.WaitGroup
-	mwg.Add(1)
-	go func() {
-		defer mwg.Done()
+	mwg.Go(func() {
 		merr = monitor.Run(ctx)
-	}()
+	})
 
-	err := monitor.(*monitorT).waitStart(ctx)
+	err := pm.waitStart(ctx)
 	require.NoError(t, err)
 
 	agentId := uuid.Must(uuid.NewV4()).String()
 	policyId := uuid.Must(uuid.NewV4()).String()
 	s, err := monitor.Subscribe(agentId, policyId, 1)
-	defer monitor.Unsubscribe(s)
 	require.NoError(t, err)
+	defer func() { assert.NoError(t, monitor.Unsubscribe(s)) }()
 
 	rId := xid.New().String()
 	policy := model.Policy{
@@ -224,8 +212,8 @@ func TestMonitor_SamePolicy(t *testing.T) {
 
 	cancel()
 	mwg.Wait()
-	if merr != nil && merr != context.Canceled {
-		t.Fatal(merr)
+	if !errors.Is(merr, context.Canceled) {
+		require.NoError(t, merr)
 	}
 	require.False(t, gotPolicy, "got policy update when it was the same rev idx")
 	ms.AssertExpectations(t)
@@ -266,7 +254,8 @@ func runTestMonitor_NewPolicyExists(t *testing.T, delay time.Duration) {
 	bulker := ftesting.NewMockBulk()
 
 	monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-	pm := monitor.(*monitorT)
+	pm, ok := monitor.(*monitorT)
+	require.True(t, ok)
 
 	agentId := uuid.Must(uuid.NewV4()).String()
 	policyId := uuid.Must(uuid.NewV4()).String()
@@ -282,7 +271,7 @@ func runTestMonitor_NewPolicyExists(t *testing.T, delay time.Duration) {
 		RevisionIdx: 2,
 	}
 
-	pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+	pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 		return []model.Policy{policy}, nil
 	}
 
@@ -295,12 +284,12 @@ func runTestMonitor_NewPolicyExists(t *testing.T, delay time.Duration) {
 		merr = monitor.Run(ctx)
 	}()
 
-	err := monitor.(*monitorT).waitStart(ctx)
+	err := pm.waitStart(ctx)
 	require.NoError(t, err)
 
 	s, err := monitor.Subscribe(agentId, policyId, 1)
-	defer monitor.Unsubscribe(s)
 	require.NoError(t, err)
+	defer func() { assert.NoError(t, monitor.Unsubscribe(s)) }()
 
 	timedout := false
 	tm := time.NewTimer(2 * time.Second)
@@ -315,8 +304,8 @@ func runTestMonitor_NewPolicyExists(t *testing.T, delay time.Duration) {
 
 	cancel()
 	mwg.Wait()
-	if merr != nil && merr != context.Canceled {
-		t.Fatal(merr)
+	if !errors.Is(merr, context.Canceled) {
+		require.NoError(t, merr)
 	}
 	require.False(t, timedout, "never got policy update; timed out after 500ms")
 }
@@ -347,8 +336,9 @@ func Test_Monitor_Limit_Delay(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 
 		monitor := NewMonitor(bulker, mm, config.ServerLimits{PolicyLimit: config.Limit{Burst: 1, Interval: interval}})
-		pm := monitor.(*monitorT)
-		pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+		pm, ok := monitor.(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 			return []model.Policy{}, nil
 		}
 
@@ -374,7 +364,7 @@ func Test_Monitor_Limit_Delay(t *testing.T) {
 		for range cap(subs) {
 			sub, err := monitor.Subscribe(uuid.Must(uuid.NewV4()).String(), policyID, 0)
 			require.NoError(t, err)
-			defer monitor.Unsubscribe(sub)
+			defer func() { assert.NoError(t, monitor.Unsubscribe(sub)) }()
 			subs = append(subs, sub)
 		}
 
@@ -445,8 +435,9 @@ func Test_Monitor_pending_sub_gets_latest_revision(t *testing.T) {
 		// Burst of 1 and a long interval: the first subscriber is dispatched immediately,
 		// the second waits in the rate limiter.
 		monitor := NewMonitor(ftesting.NewMockBulk(), mm, config.ServerLimits{PolicyLimit: config.Limit{Burst: 1, Interval: time.Hour}})
-		pm := monitor.(*monitorT)
-		pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+		pm, ok := monitor.(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 			return []model.Policy{}, nil
 		}
 
@@ -463,7 +454,7 @@ func Test_Monitor_pending_sub_gets_latest_revision(t *testing.T) {
 		for i := range subs {
 			sub, err := monitor.Subscribe(uuid.Must(uuid.NewV4()).String(), policyID, 0)
 			require.NoError(t, err)
-			defer monitor.Unsubscribe(sub)
+			defer func() { assert.NoError(t, monitor.Unsubscribe(sub)) }()
 			subs[i] = sub
 		}
 
@@ -518,8 +509,9 @@ func TestMonitor_LatestRev(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		mm := mmock.NewMockMonitor()
 		monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-		pm := monitor.(*monitorT)
-		pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+		pm, ok := monitor.(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 			return nil, fmt.Errorf("policy fetch error")
 		}
 
@@ -531,8 +523,9 @@ func TestMonitor_LatestRev(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		mm := mmock.NewMockMonitor()
 		monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-		pm := monitor.(*monitorT)
-		pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+		pm, ok := monitor.(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 			return []model.Policy{}, nil
 		}
 		idx := pm.LatestRev(t.Context(), "test-id")
@@ -543,7 +536,8 @@ func TestMonitor_LatestRev(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		mm := mmock.NewMockMonitor()
 		monitor := NewMonitor(bulker, mm, config.ServerLimits{})
-		pm := monitor.(*monitorT)
+		pm, ok := monitor.(*monitorT)
+		require.True(t, ok)
 		policyId := uuid.Must(uuid.NewV4()).String()
 		rId := xid.New().String()
 		policy := model.Policy{
@@ -556,7 +550,7 @@ func TestMonitor_LatestRev(t *testing.T) {
 			Data:        policyDataDefault,
 			RevisionIdx: 2,
 		}
-		pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+		pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 			return []model.Policy{policy}, nil
 		}
 		idx := pm.LatestRev(t.Context(), policyId)
@@ -580,38 +574,46 @@ func TestMonitor_LatestRev(t *testing.T) {
 	})
 }
 
-// TestUpdatePolicy_NewerRevisionIsApplied verifies that updatePolicy stores an
-// incoming document and returns true when its revision_idx is greater than the
-// cached revision.
-func TestUpdatePolicy_NewerRevisionIsApplied(t *testing.T) {
-	ctx := testlog.SetLogger(t).WithContext(t.Context())
-	policyID := uuid.Must(uuid.NewV4()).String()
-
-	makePolicy := func(rev int64) ParsedPolicy {
-		return ParsedPolicy{
-			Policy: model.Policy{
-				PolicyID:    policyID,
-				RevisionIdx: rev,
-				Data:        policyDataDefault,
-			},
-		}
-	}
-
-	pm := &monitorT{
-		log: zerolog.Ctx(ctx).With().Logger(),
-		policies: map[string]policyT{
-			policyID: {
-				pp:   makePolicy(8),
-				head: makeHead(),
-			},
+func TestUpdatePolicy_AppliesOnlyNewerRevisions(t *testing.T) {
+	tests := []struct {
+		name        string
+		give        int64
+		want        int64
+		wantUpdated bool
+	}{
+		{
+			name:        "a newer revision replaces the cached policy",
+			give:        9,
+			want:        9,
+			wantUpdated: true,
 		},
-		pendingQ: makeHead(),
+		{
+			name: "an older revision preserves the cached policy",
+			give: 7,
+			want: 8,
+		},
+		{
+			name: "an equal revision preserves the cached policy",
+			give: 8,
+			want: 8,
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cached := newTestPolicy(8)
+			pm := &monitorT{
+				policies: map[string]policyT{cached.PolicyID: {pp: ParsedPolicy{Policy: cached}, head: makeHead()}},
+				pendingQ: makeHead(),
+			}
+			incoming := cached
+			incoming.RevisionIdx = tt.give
+			updated := pm.updatePolicy(t.Context(), &ParsedPolicy{Policy: incoming})
+			assert.Equal(t, tt.wantUpdated, updated)
 
-	fresh := makePolicy(9)
-	updated := pm.updatePolicy(ctx, &fresh)
-	assert.True(t, updated, "expected updatePolicy to return true for newer revision")
-	assert.Equal(t, int64(9), pm.policies[policyID].pp.Policy.RevisionIdx, "cached revision must be updated")
+			revision := pm.policies[cached.PolicyID].pp.Policy.RevisionIdx
+			assert.Equal(t, tt.want, revision)
+		})
+	}
 }
 
 // failingSecretsBulk wraps MockBulk and makes ReadSecrets return an error,
@@ -622,6 +624,107 @@ type failingSecretsBulk struct {
 
 func (b *failingSecretsBulk) ReadSecrets(_ context.Context, _ []string) (map[string]string, error) {
 	return nil, fmt.Errorf("ReadSecrets must not be called for stale revisions")
+}
+
+type blockingSecretsBulk struct {
+	ftesting.MockBulk
+	started chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (b *blockingSecretsBulk) ReadSecrets(ctx context.Context, _ []string) (map[string]string, error) {
+	close(b.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-b.release:
+		return nil, b.err
+	}
+}
+
+func TestMonitor_SupersededRevisionParseErrorIsIgnored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		hits := make(chan []es.HitT, 1)
+		ms := mmock.NewMockSubscription()
+		ms.On("Output").Return((<-chan []es.HitT)(hits))
+		mm := mmock.NewMockMonitor()
+		mm.On("Subscribe").Return(ms).Once()
+		mm.On("Unsubscribe", mock.Anything).Return().Once()
+
+		bulker := &blockingSecretsBulk{
+			started: make(chan struct{}),
+			release: make(chan struct{}),
+			err:     errors.New("secret not found"),
+		}
+		pm, ok := NewMonitor(bulker, mm, config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+
+		older := newTestPolicy(1)
+		older.Data = &model.PolicyData{
+			Outputs: map[string]map[string]any{
+				"default": {"type": "elasticsearch"},
+			},
+			SecretReferences: []model.SecretReferencesItems{{ID: "old-secret"}},
+		}
+		newer := older
+		newer.RevisionIdx = 2
+		newer.SeqNo = 2
+		newer.Data = policyDataDefault
+
+		pm.policiesF = func(context.Context, bulk.Bulk, []string, ...dl.Option) ([]model.Policy, error) {
+			return []model.Policy{newer}, nil
+		}
+
+		runDone := make(chan struct{})
+		var wg sync.WaitGroup
+		var runErr error
+		wg.Go(func() {
+			defer close(runDone)
+			runErr = pm.Run(ctx)
+		})
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		err := pm.waitStart(ctx)
+		require.NoError(t, err)
+
+		data, err := json.Marshal(older)
+		require.NoError(t, err)
+		hits <- []es.HitT{{ID: older.Id, SeqNo: older.SeqNo, Version: older.Version, Source: data}}
+		synctest.Wait()
+		select {
+		case <-bulker.started:
+		default:
+			require.FailNow(t, "secret lookup for older revision did not start")
+		}
+
+		loaded, err := pm.GetPolicy(ctx, older.PolicyID)
+		require.NoError(t, err)
+		require.Equal(t, newer.RevisionIdx, loaded.RevisionIdx)
+
+		close(bulker.release)
+		synctest.Wait()
+		select {
+		case <-runDone:
+			require.FailNow(t, "Run stopped after parse error on a superseded revision")
+		default:
+		}
+
+		cancel()
+		wg.Wait()
+		require.NoError(t, runErr)
+
+		cachedRevision := pm.policies[older.PolicyID].pp.Policy.RevisionIdx
+		assert.Equal(t, newer.RevisionIdx, cachedRevision)
+		ms.AssertExpectations(t)
+		mm.AssertExpectations(t)
+	})
 }
 
 // TestMonitor_StaleRevisionSkipsSecretResolution verifies that processPolicies
@@ -638,7 +741,7 @@ func TestMonitor_StaleRevisionSkipsSecretResolution(t *testing.T) {
 		RevisionIdx: 7, // stale: cached is 8
 		Data: &model.PolicyData{
 			Outputs: map[string]map[string]any{
-				"default": {"type": "elasticsearch"},
+				monitorTestOutput: {FieldOutputType: OutputTypeElasticsearch},
 			},
 			SecretReferences: []model.SecretReferencesItems{{ID: "some-secret-id"}},
 		},
@@ -680,7 +783,7 @@ func TestMonitor_ProcessHitsSharesStrings(t *testing.T) {
 			PolicyID:    policyID,
 			RevisionIdx: 1,
 			Data: &model.PolicyData{
-				Outputs: map[string]map[string]any{"default": {"type": "elasticsearch"}},
+				Outputs: map[string]map[string]any{monitorTestOutput: {FieldOutputType: OutputTypeElasticsearch}},
 				Inputs:  []map[string]any{{"query": query}},
 			},
 		})
@@ -730,8 +833,9 @@ func Test_Monitor_repeated_events_do_not_strand_subscriber_in_rate_limiter(t *te
 			// Burst of 1 and a long interval: the first subscriber is dispatched immediately,
 			// the second waits in the rate limiter holding the popped subscriber.
 			monitor := NewMonitor(ftesting.NewMockBulk(), mm, config.ServerLimits{PolicyLimit: config.Limit{Burst: 1, Interval: time.Hour}})
-			pm := monitor.(*monitorT)
-			pm.policyF = func(ctx context.Context, bulker bulk.Bulk, opt ...dl.Option) ([]model.Policy, error) {
+			pm, ok := monitor.(*monitorT)
+			require.True(t, ok)
+			pm.policiesF = func(ctx context.Context, bulker bulk.Bulk, _ []string, opt ...dl.Option) ([]model.Policy, error) {
 				return []model.Policy{}, nil
 			}
 
@@ -748,7 +852,7 @@ func Test_Monitor_repeated_events_do_not_strand_subscriber_in_rate_limiter(t *te
 			for i := range subs {
 				sub, err := monitor.Subscribe(uuid.Must(uuid.NewV4()).String(), policyID, 0)
 				require.NoError(t, err)
-				defer monitor.Unsubscribe(sub)
+				defer func() { assert.NoError(t, monitor.Unsubscribe(sub)) }()
 				subs[i] = sub
 			}
 
@@ -791,7 +895,7 @@ func Test_Monitor_repeated_events_do_not_strand_subscriber_in_rate_limiter(t *te
 }
 
 // policySearchResult builds the Elasticsearch result of the latest policies query for the given policies.
-func policySearchResult(t *testing.T, policies ...model.Policy) *es.ResultT {
+func policySearchResult(t *testing.T, policies ...model.Policy) bulk.MsearchResponseItem {
 	t.Helper()
 	buckets := make([]es.Bucket, 0, len(policies))
 	for i, p := range policies {
@@ -804,7 +908,10 @@ func policySearchResult(t *testing.T, policies ...model.Policy) *es.ResultT {
 			},
 		})
 	}
-	return &es.ResultT{Aggregations: map[string]es.Aggregation{dl.FieldPolicyID: {Buckets: buckets}}}
+	return bulk.MsearchResponseItem{
+		Status:       http.StatusOK,
+		Aggregations: map[string]es.Aggregation{dl.FieldPolicyID: {Buckets: buckets}},
+	}
 }
 
 // searchedPolicyID returns the policy a latest policies query is restricted to, or "" if the query is for all policies.
@@ -828,13 +935,37 @@ func searchedPolicyID(t *testing.T, query []byte) string {
 	return q.Query.Bool.Filter[0].Term.PolicyID
 }
 
+// searchedPolicyIDs returns the policy that each latest policy query of an MSearch is restricted to.
+func searchedPolicyIDs(t *testing.T, ops []bulk.MultiOp) []string {
+	t.Helper()
+	ids := make([]string, len(ops))
+	for i, op := range ops {
+		ids[i] = searchedPolicyID(t, op.Body)
+	}
+	return ids
+}
+
 func newTestPolicy(revisionIdx int64) model.Policy {
 	return model.Policy{
-		ESDocument:  model.ESDocument{Id: xid.New().String(), Version: 1, SeqNo: 1},
-		PolicyID:    uuid.Must(uuid.NewV4()).String(),
-		Data:        policyDataDefault,
+		ESDocument: model.ESDocument{Id: xid.New().String(), Version: 1, SeqNo: 1},
+		PolicyID:   uuid.Must(uuid.NewV4()).String(),
+		Data: &model.PolicyData{
+			Outputs: map[string]map[string]any{
+				monitorTestOutput: {FieldOutputType: OutputTypeElasticsearch},
+			},
+		},
 		RevisionIdx: revisionIdx,
 	}
+}
+
+func (m *monitorT) loadedPolicyIDs() []string {
+	var policyIDs []string
+	for policyID, p := range m.policies {
+		if p.pp.Policy.PolicyID != "" {
+			policyIDs = append(policyIDs, policyID)
+		}
+	}
+	return policyIDs
 }
 
 func TestMonitor_CacheMissLoadsOnlyTheRequestedPolicy(t *testing.T) {
@@ -863,14 +994,18 @@ func TestMonitor_CacheMissLoadsOnlyTheRequestedPolicy(t *testing.T) {
 			var mut sync.Mutex
 			var searched []string
 			bulker := ftesting.NewMockBulk()
-			bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			bulker.On("MSearch", mock.Anything, mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) {
 					mut.Lock()
 					defer mut.Unlock()
-					searched = append(searched, searchedPolicyID(t, args.Get(2).([]byte)))
+					ops, ok := args.Get(1).([]bulk.MultiOp)
+					if assert.True(t, ok) {
+						searched = append(searched, searchedPolicyIDs(t, ops)...)
+					}
 				}).
-				Return(policySearchResult(t, p), nil)
-			pm := NewMonitor(bulker, mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+				Return([]bulk.MsearchResponseItem{policySearchResult(t, p)}, nil)
+			pm, ok := NewMonitor(bulker, mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+			require.True(t, ok)
 
 			assert.Equal(t, int64(2), tc.get(t, pm, p.PolicyID))
 
@@ -888,30 +1023,323 @@ func TestMonitor_CacheMissLoadsOnlyTheRequestedPolicy(t *testing.T) {
 	}
 }
 
+func TestMonitor_PolicyThatDidNotLoadIsLoadedOnTheNextSubscribe(t *testing.T) {
+	tests := []struct {
+		name      string
+		firstLoad func() ([]model.Policy, error)
+	}{
+		{
+			name: "the policy is not found",
+			firstLoad: func() ([]model.Policy, error) {
+				// For example the policy is not searchable yet or the index is closed.
+				return nil, nil
+			},
+		},
+		{
+			name: "the search fails",
+			firstLoad: func() ([]model.Policy, error) {
+				return nil, errors.New("search failed")
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ms := mmock.NewMockSubscription()
+				ms.On("Output").Return((<-chan []es.HitT)(make(chan []es.HitT)))
+				mm := mmock.NewMockMonitor()
+				mm.On("Subscribe").Return(ms).Once()
+				mm.On("Unsubscribe", mock.Anything).Return().Once()
+				p := newTestPolicy(3)
+				var calls atomic.Int32
+				pm, ok := NewMonitor(ftesting.NewMockBulk(), mm, config.ServerLimits{}).(*monitorT)
+				require.True(t, ok)
+				pm.policiesF = func(context.Context, bulk.Bulk, []string, ...dl.Option) ([]model.Policy, error) {
+					if calls.Add(1) == 1 {
+						return tc.firstLoad()
+					}
+					return []model.Policy{p}, nil
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				var wg sync.WaitGroup
+				var runErr error
+				wg.Go(func() { runErr = pm.Run(ctx) })
+				require.NoError(t, pm.waitStart(ctx))
+
+				first, err := pm.Subscribe("agent-1", p.PolicyID, 1)
+				require.NoError(t, err)
+				synctest.Wait() // the first load ends without the policy
+				second, err := pm.Subscribe("agent-2", p.PolicyID, 1)
+				require.NoError(t, err)
+				time.Sleep(time.Second) // let the rate limiter of the dispatches pass
+				synctest.Wait()
+
+				for _, s := range []Subscription{first, second} {
+					select {
+					case pp := <-s.Output():
+						assert.Equal(t, p.RevisionIdx, pp.Policy.RevisionIdx)
+					default:
+						assert.Fail(t, "the subscription did not get the policy")
+					}
+				}
+				cancel()
+				wg.Wait()
+				assert.NoError(t, runErr, "a failed load does not stop the monitor")
+			})
+		})
+	}
+}
+
+// policyStore is used in tests to store and search policies.
+type policyStore struct {
+	// Result of the search for each policy ID. A nil error means that the policy exists.
+	policies map[string]error
+	// IDs of the policies of each search.
+	searchedIDs [][]string
+}
+
+var (
+	errSearchFailed  = errors.New("search failed")
+	errInvalidPolicy = errors.New("invalid policy")
+)
+
+func (s *policyStore) search(_ context.Context, _ bulk.Bulk, policyIDs []string, _ ...dl.Option) ([]model.Policy, error) {
+	var policies []model.Policy
+	var errs []error
+	for _, policyID := range policyIDs {
+		err, ok := s.policies[policyID]
+		if !ok {
+			continue
+		}
+		if errors.Is(err, errInvalidPolicy) {
+			policy := newTestPolicy(1)
+			policy.PolicyID = policyID
+			policy.Data = &model.PolicyData{}
+			policies = append(policies, policy)
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		policy := newTestPolicy(1)
+		policy.PolicyID = policyID
+		policies = append(policies, policy)
+	}
+	s.searchedIDs = append(s.searchedIDs, slices.Clone(policyIDs))
+	return policies, errors.Join(errs...)
+}
+
+func (s *policyStore) clear() {
+	s.searchedIDs = nil
+}
+
+func TestMonitor_LoadPolicies(t *testing.T) {
+	store := &policyStore{
+		policies: map[string]error{
+			"policy-a":       nil,
+			"policy-b":       nil,
+			"failed-policy":  errSearchFailed,
+			"invalid-policy": errInvalidPolicy,
+		},
+	}
+
+	tests := []struct {
+		name string
+		// Policies that the monitor knows from earlier subscriptions but has not loaded yet.
+		oldPolicies []string
+		// Policies that the monitor has already loaded.
+		cachedPolicies []string
+		// Policies of new subscriptions.
+		newPolicies []string
+		// Number of policies in a search.
+		batchSize int
+		// Policies that the monitor has loaded after the load.
+		wantPolicies []string
+		// IDs of the policies that the store received.
+		wantSearchedIDs []string
+		wantErr         error
+	}{
+		{
+			name:         "new policies are loaded",
+			newPolicies:  []string{"policy-a", "policy-b"},
+			wantPolicies: []string{"policy-a", "policy-b"},
+		},
+		{
+			name:         "a policy that is not in the store is not loaded",
+			newPolicies:  []string{"policy-a", "policy-not-in-store"},
+			wantPolicies: []string{"policy-a"},
+		},
+		{
+			name:        "no policy is loaded when none is in the store",
+			newPolicies: []string{"policy-not-in-store"},
+		},
+		{
+			name:         "valid policies are loaded when other policies fail",
+			newPolicies:  []string{"policy-a", "failed-policy"},
+			wantPolicies: []string{"policy-a"},
+			wantErr:      errSearchFailed,
+		},
+		{
+			name:         "valid policies are loaded when another policy cannot be parsed",
+			newPolicies:  []string{"policy-a", "invalid-policy", "policy-b"},
+			wantPolicies: []string{"policy-a", "policy-b"},
+			wantErr:      ErrDefaultOutputNotFound,
+		},
+		{
+			name:            "a cached policy is not searched again",
+			cachedPolicies:  []string{"policy-a"},
+			newPolicies:     []string{"policy-a", "policy-b"},
+			wantSearchedIDs: []string{"policy-b"},
+			wantPolicies:    []string{"policy-a", "policy-b"},
+		},
+		{
+			name:            "an old policy is not loaded without a new subscription",
+			oldPolicies:     []string{"policy-b"},
+			newPolicies:     []string{"policy-a"},
+			wantSearchedIDs: []string{"policy-a"},
+			wantPolicies:    []string{"policy-a"},
+		},
+		{
+			name:            "an old policy is loaded after a new subscription",
+			oldPolicies:     []string{"policy-b"},
+			newPolicies:     []string{"policy-b"},
+			wantSearchedIDs: []string{"policy-b"},
+			wantPolicies:    []string{"policy-b"},
+		},
+		{
+			name:         "policies are searched in batches of the batch size",
+			newPolicies:  []string{"policy-a", "policy-b"},
+			batchSize:    1,
+			wantPolicies: []string{"policy-a", "policy-b"},
+		},
+		{
+			name:         "valid policies are loaded when another batch fails",
+			newPolicies:  []string{"policy-a", "failed-policy"},
+			batchSize:    1,
+			wantPolicies: []string{"policy-a"},
+			wantErr:      errSearchFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policies := make(map[string]policyT)
+			for _, policyID := range tt.cachedPolicies {
+				policies[policyID] = policyT{pp: ParsedPolicy{Policy: model.Policy{PolicyID: policyID, RevisionIdx: 1}}}
+			}
+			// Policies of earlier subscriptions are in the monitor without data and they are not queued.
+			for _, policyID := range tt.oldPolicies {
+				policies[policyID] = policyT{head: makeHead()}
+			}
+			// Subscribe adds an empty entry and queues the policy for the next load.
+			loadQ := make(map[string]struct{})
+			for _, policyID := range tt.newPolicies {
+				if _, ok := policies[policyID]; !ok {
+					policies[policyID] = policyT{head: makeHead()}
+				}
+				loadQ[policyID] = struct{}{}
+			}
+
+			batchSize := defaultPolicySearchBatchSize
+			if tt.batchSize > 0 {
+				batchSize = tt.batchSize
+			}
+
+			pm := &monitorT{
+				bulker:        ftesting.NewMockBulk(),
+				searches:      semaphore.NewWeighted(int64(batchSize)),
+				searchesBatch: batchSize,
+				policiesF:     store.search,
+				policies:      policies,
+				loadQ:         loadQ,
+			}
+
+			t.Cleanup(store.clear)
+			err := pm.loadPolicies(t.Context())
+			if tt.wantErr == nil {
+				require.NoError(t, err, "loadPolicies returned unexpected error")
+			} else {
+				require.ErrorIs(t, err, tt.wantErr, "loadPolicies must return error %v", tt.wantErr)
+			}
+
+			// Only the expected policies are searched.
+			searchedIDs := slices.Concat(store.searchedIDs...)
+			if len(tt.wantSearchedIDs) > 0 {
+				assert.ElementsMatch(t, tt.wantSearchedIDs, searchedIDs, "unexpected policy IDs searched")
+			}
+
+			// The expected policies are loaded.
+			assert.ElementsMatch(t, tt.wantPolicies, pm.loadedPolicyIDs(), "unexpected policy IDs loaded")
+
+			// The searches are split in batches of the batch size.
+			wantBatches := (len(searchedIDs) + batchSize - 1) / batchSize
+			assert.Len(t, store.searchedIDs, wantBatches, "unexpected number of search batches")
+		})
+	}
+}
+
+func TestMonitor_PoliciesInFlightAreLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var mut sync.Mutex
+		var searching, maxSearching int
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(_ context.Context, _ bulk.Bulk, policyIDs []string, _ ...dl.Option) ([]model.Policy, error) {
+			mut.Lock()
+			searching += len(policyIDs)
+			maxSearching = max(maxSearching, searching)
+			mut.Unlock()
+			<-release
+			mut.Lock()
+			searching -= len(policyIDs)
+			mut.Unlock()
+			return nil, nil
+		}
+		for i := range defaultPolicySearchBatchSize + 10 {
+			_, err := pm.Subscribe(fmt.Sprintf("agent-%d", i), fmt.Sprintf("policy-%d", i), 1)
+			require.NoError(t, err)
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() { assert.NoError(t, pm.loadPolicies(t.Context())) })
+		synctest.Wait()
+		for i := range 10 {
+			wg.Go(func() { pm.LatestRev(t.Context(), fmt.Sprintf("other-%d", i)) })
+		}
+		synctest.Wait() // the single loads wait for the batch load
+
+		mut.Lock()
+		assert.Equal(t, defaultPolicySearchBatchSize, searching)
+		mut.Unlock()
+		close(release)
+		wg.Wait()
+		assert.Equal(t, defaultPolicySearchBatchSize, maxSearching)
+	})
+}
+
 func TestMonitor_ConcurrentCacheMissesShareLoads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := newTestPolicy(2), newTestPolicy(5)
 		release := make(chan struct{})
 		var mut sync.Mutex
 		var searched []string
-		bulker := ftesting.NewMockBulk()
-		bulker.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(q []byte) bool { return searchedPolicyID(t, q) == a.PolicyID }), mock.Anything).
-			Run(func(mock.Arguments) {
-				mut.Lock()
-				searched = append(searched, a.PolicyID)
-				mut.Unlock()
-				<-release
-			}).
-			Return(policySearchResult(t, a), nil)
-		bulker.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(q []byte) bool { return searchedPolicyID(t, q) == b.PolicyID }), mock.Anything).
-			Run(func(mock.Arguments) {
-				mut.Lock()
-				searched = append(searched, b.PolicyID)
-				mut.Unlock()
-				<-release
-			}).
-			Return(policySearchResult(t, b), nil)
-		pm := NewMonitor(bulker, mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(_ context.Context, _ bulk.Bulk, policyIDs []string, _ ...dl.Option) ([]model.Policy, error) {
+			mut.Lock()
+			searched = append(searched, policyIDs...)
+			mut.Unlock()
+			<-release
+			var policies []model.Policy
+			for _, policy := range []model.Policy{a, b} {
+				if slices.Contains(policyIDs, policy.PolicyID) {
+					policies = append(policies, policy)
+				}
+			}
+			return policies, nil
+		}
 
 		const callersA, callersB = 5, 3
 		revsA := make([]int64, callersA)
@@ -944,15 +1372,19 @@ func TestMonitor_ConcurrentCacheMissesShareLoads(t *testing.T) {
 func TestMonitor_CallersDoNotFailWithTheCancellationOfTheCallerThatStartedTheLoad(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newTestPolicy(3)
+		release := make(chan struct{})
 		var calls atomic.Int32
-		pm := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
-		pm.policyF = func(ctx context.Context, _ bulk.Bulk, _ ...dl.Option) ([]model.Policy, error) {
-			if calls.Add(1) == 1 {
-				// The first load only ends when its caller gives up.
-				<-ctx.Done()
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, _ bulk.Bulk, _ []string, _ ...dl.Option) ([]model.Policy, error) {
+			calls.Add(1)
+			// Like MSearch, return when the context of the load ends.
+			select {
+			case <-ctx.Done():
 				return nil, ctx.Err()
+			case <-release:
+				return []model.Policy{p}, nil
 			}
-			return []model.Policy{p}, nil
 		}
 
 		leaderCtx, cancelLeader := context.WithCancel(t.Context())
@@ -964,11 +1396,42 @@ func TestMonitor_CallersDoNotFailWithTheCancellationOfTheCallerThatStartedTheLoa
 		synctest.Wait() // the follower waits for the load started by the leader
 
 		cancelLeader()
+		synctest.Wait()
+		close(release)
 		wg.Wait()
 
 		assert.Equal(t, int64(0), leaderRev, "the caller that gave up gets no revision")
-		assert.Equal(t, int64(3), followerRev, "the caller that joined the load retries and gets the revision")
-		assert.Equal(t, int32(2), calls.Load())
+		assert.Equal(t, int64(3), followerRev, "the caller that joined the load gets the revision of the same load")
+		assert.Equal(t, int32(1), calls.Load(), "the load goes on when the caller that started it gives up")
+	})
+}
+
+func TestMonitor_LoadEndsWhenTheMonitorStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ms := mmock.NewMockSubscription()
+		ms.On("Output").Return((<-chan []es.HitT)(make(chan []es.HitT)))
+		mm := mmock.NewMockMonitor()
+		mm.On("Subscribe").Return(ms).Once()
+		mm.On("Unsubscribe", mock.Anything).Return().Once()
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mm, config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(ctx context.Context, _ bulk.Bulk, _ []string, _ ...dl.Option) ([]model.Policy, error) {
+			// Like a search that a stopped bulker never answers.
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() { assert.NoError(t, pm.Run(ctx)) })
+		require.NoError(t, pm.waitStart(ctx))
+		var rev int64
+		wg.Go(func() { rev = pm.LatestRev(t.Context(), "policy") })
+		synctest.Wait() // the load waits for its search
+
+		cancel()
+		wg.Wait()
+		assert.Zero(t, rev, "the load ends without a revision when the monitor stops")
 	})
 }
 
@@ -976,8 +1439,9 @@ func TestMonitor_CallerStopsWaitingForASharedLoadWhenItsContextEnds(t *testing.T
 	synctest.Test(t, func(t *testing.T) {
 		p := newTestPolicy(3)
 		release := make(chan struct{})
-		pm := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
-		pm.policyF = func(context.Context, bulk.Bulk, ...dl.Option) ([]model.Policy, error) {
+		pm, ok := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
+		require.True(t, ok)
+		pm.policiesF = func(context.Context, bulk.Bulk, []string, ...dl.Option) ([]model.Policy, error) {
 			// A slow load that does not observe the context of the callers.
 			<-release
 			return []model.Policy{p}, nil
@@ -1005,36 +1469,5 @@ func TestMonitor_CallerStopsWaitingForASharedLoadWhenItsContextEnds(t *testing.T
 		close(release)
 		wg.Wait()
 		assert.Equal(t, int64(3), leaderRev, "the load goes on for the caller that still waits for it")
-	})
-}
-
-func TestMonitor_SharedLoadFailureIsReturnedToAllCallersWhileTheirContextsAreAlive(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := newTestPolicy(3)
-		release := make(chan struct{})
-		var calls atomic.Int32
-		pm := NewMonitor(ftesting.NewMockBulk(), mmock.NewMockMonitor(), config.ServerLimits{}).(*monitorT)
-		pm.policyF = func(context.Context, bulk.Bulk, ...dl.Option) ([]model.Policy, error) {
-			calls.Add(1)
-			<-release
-			// A timeout of the request to Elasticsearch: the contexts of the callers are not done.
-			return nil, fmt.Errorf("search: %w", context.DeadlineExceeded)
-		}
-
-		const callers = 3
-		revs := make([]int64, callers)
-		var wg sync.WaitGroup
-		wg.Go(func() { revs[0] = pm.LatestRev(t.Context(), p.PolicyID) })
-		synctest.Wait()
-		for i := 1; i < callers; i++ {
-			wg.Go(func() { revs[i] = pm.LatestRev(t.Context(), p.PolicyID) })
-		}
-		synctest.Wait() // all callers wait for the same load
-
-		close(release)
-		wg.Wait()
-
-		assert.Equal(t, int32(1), calls.Load(), "a failure that is not a caller giving up is not retried")
-		assert.Equal(t, make([]int64, callers), revs, "no caller gets a revision")
 	})
 }

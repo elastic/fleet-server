@@ -23,7 +23,7 @@ import (
 
 	"go.elastic.co/apm/v2"
 
-	"github.com/elastic/elastic-agent-libs/str"
+	"github.com/elastic/beats/v7/pkg/str"
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
@@ -179,21 +179,11 @@ func (et *EnrollerT) retrieveStaticTokenEnrollmentToken(ctx context.Context, zlo
 }
 
 func (et *EnrollerT) fetchPolicy(ctx context.Context, policyID string) (model.Policy, error) {
-	policies, err := dl.QueryLatestPolicies(ctx, et.bulker)
-	if err != nil {
-		return model.Policy{}, err
-	}
-
-	var policy model.Policy
-	for _, p := range policies {
-		if p.PolicyID == policyID {
-			policy = p
-		}
-	}
-	if policy.PolicyID != policyID {
+	policy, err := dl.QueryLatestPolicy(ctx, et.bulker, policyID)
+	if errors.Is(err, dl.ErrNotFound) {
 		return model.Policy{}, ErrPolicyNotFound
 	}
-	return policy, nil
+	return policy, err
 }
 
 func (et *EnrollerT) _enroll(
