@@ -212,6 +212,22 @@ func Test_Upgrade_Results(t *testing.T) {
 		require.Nil(t, agent.UpgradeDetails)
 	})
 
+	t.Run("batch of a bulk upgrade sharing an action ID with an earlier batch", func(t *testing.T) {
+		// Kibana reuses one action ID for all batches of a bulk upgrade and writes one action
+		// document per batch, each with its own timestamp, which is also the upgrade_started_at of
+		// the batch's agents. An earlier batch must not be mistaken for this agent's action.
+		u := newUpgradeTestWithData(t, ctx, srv, `{"version":"9.4.0"}`, withEarlierBatch)
+
+		u.checkin(api.UpgradeDetailsStateUPGWATCHING, nil)
+		u.checkinNoDetails()
+		res := u.waitResults()
+		require.Empty(t, res[0].Error)
+
+		agent := u.agent()
+		require.Empty(t, agent.UpgradeStartedAt, "the agent must not stay updating after a successful upgrade")
+		require.NotEmpty(t, agent.UpgradedAt)
+	})
+
 	t.Run("rolled back upgrade without a reason", func(t *testing.T) {
 		u := newUpgradeTest(t, ctx, srv)
 
@@ -302,7 +318,7 @@ func newUpgradeTest(t *testing.T, ctx context.Context, srv *tserver) *upgradeTes
 }
 
 // newUpgradeTestWithData is newUpgradeTest for an UPGRADE action with the given data.
-func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, data string) *upgradeTest {
+func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, data string, opts ...func(*upgradeTest)) *upgradeTest {
 	t.Helper()
 	resp := EnrollAgent(t, ctx, srv, enrollBody)
 	t.Cleanup(func() {
@@ -323,6 +339,10 @@ func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, dat
 		key:      resp.Item.AccessApiKey,
 		actionID: uuid.Must(uuid.NewV4()).String(),
 		created:  time.Now().UTC().Format(time.RFC3339),
+	}
+
+	for _, opt := range opts {
+		opt(u)
 	}
 
 	CreateActionDocument(t, ctx, srv, model.Action{
@@ -356,6 +376,23 @@ func (u *upgradeTest) checkin(state api.UpgradeDetailsState, metadata map[string
 		details["metadata"] = metadata
 	}
 	u.send(details)
+}
+
+// withEarlierBatch creates another action document with the same action ID, for other agents and an
+// earlier timestamp, as an earlier batch of a bulk upgrade. It is indexed before the agent's own
+// document, so a lookup by action ID alone would return it first.
+func withEarlierBatch(u *upgradeTest) {
+	u.t.Helper()
+	earlier := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	CreateActionDocument(u.t, u.ctx, u.srv, model.Action{
+		Agents:     []string{"agent-in-an-earlier-batch"},
+		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
+		ActionID:   u.actionID,
+		Type:       string(api.UPGRADE),
+		Data:       json.RawMessage(`{"version":"9.4.0"}`),
+		Namespaces: []string{"default"},
+		Timestamp:  earlier,
+	})
 }
 
 // startLaterUpgrade marks the agent as updating for a later upgrade, as Kibana does when it creates

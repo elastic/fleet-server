@@ -137,8 +137,9 @@ func (ct *CheckinT) createUpgradeResult(ctx context.Context, agent *model.Agent,
 
 	// Always read the action from Elasticsearch: the action cache only retains the action ID and
 	// type, so a cache hit would not provide the namespaces the result must carry. This runs once,
-	// when the outcome is known, so the extra read is cheap.
-	actions, err := dl.FindAction(ctx, ct.bulker, actionID)
+	// when the outcome is known, so the extra read is cheap. The action ID can be shared by several
+	// action documents (the batches of a bulk upgrade), so ask for the one addressed to this agent.
+	actions, err := dl.FindActionForAgent(ctx, ct.bulker, actionID, agent.Id)
 	if err != nil {
 		return nil, fmt.Errorf("unable to find upgrade action %q: %w", actionID, err)
 	}

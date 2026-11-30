@@ -529,7 +529,12 @@ func TestProcessUpgradeDetails(t *testing.T) {
 	// timestamp to the agent's upgrade_started_at) and expects the result without an error.
 	withResultAt := func(actionCreatedAt string) func(*ftesting.MockBulk) {
 		return func(mBulk *ftesting.MockBulk) {
-			mBulk.On("Search", mock.Anything, dl.FleetActions, mock.Anything, mock.Anything).Return(
+			// The action ID can be shared by the batches of a bulk upgrade, so the lookup must be
+			// limited to the action document addressed to this agent.
+			forThisAgent := mock.MatchedBy(func(body []byte) bool {
+				return bytes.Contains(body, []byte(`"test-action"`)) && bytes.Contains(body, []byte(`"agents"`)) && bytes.Contains(body, []byte(`"doc-ID"`))
+			})
+			mBulk.On("Search", mock.Anything, dl.FleetActions, forThisAgent, mock.Anything).Return(
 				&es.ResultT{Hits: []es.HitT{{Source: []byte(`{"action_id": "test-action", "namespaces": ["default"], "@timestamp": "` + actionCreatedAt + `"}`)}}}, nil).Once()
 			mBulk.On("Create", mock.Anything, dl.FleetActionsResults, "test-action:doc-ID", mock.Anything, mock.Anything).Return("", nil).Once()
 		}
