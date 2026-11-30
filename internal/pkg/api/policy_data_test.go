@@ -153,6 +153,49 @@ func TestNewPolicyDataFromParsedPolicy(t *testing.T) {
 			},
 		},
 		{
+			name: "empty object output permissions become nil",
+			pp: &policy.ParsedPolicy{
+				Policy: model.Policy{
+					Data: &model.PolicyData{
+						ID:                "policy-empty-object-perms",
+						OutputPermissions: json.RawMessage(`{}`),
+					},
+				},
+			},
+			want: PolicyData{
+				Id: "policy-empty-object-perms",
+			},
+		},
+		{
+			name: "whitespace-padded empty object output permissions become nil",
+			pp: &policy.ParsedPolicy{
+				Policy: model.Policy{
+					Data: &model.PolicyData{
+						ID:                "policy-padded-empty-object-perms",
+						OutputPermissions: json.RawMessage(" { \t\n } "),
+					},
+				},
+			},
+			want: PolicyData{
+				Id: "policy-padded-empty-object-perms",
+			},
+		},
+		{
+			name: "output permissions with an empty output entry are preserved",
+			pp: &policy.ParsedPolicy{
+				Policy: model.Policy{
+					Data: &model.PolicyData{
+						ID:                "policy-empty-entry-perms",
+						OutputPermissions: json.RawMessage(`{"default":{}}`),
+					},
+				},
+			},
+			want: PolicyData{
+				Id:                "policy-empty-entry-perms",
+				OutputPermissions: json.RawMessage(`{"default":{}}`),
+			},
+		},
+		{
 			name: "nil service pipeline entry becomes zero pipeline",
 			pp: &policy.ParsedPolicy{
 				Policy: model.Policy{

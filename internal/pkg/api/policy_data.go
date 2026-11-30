@@ -53,6 +53,12 @@ func normalizeOutputPermissions(raw json.RawMessage) json.RawMessage {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+		if len(inner) == 0 {
+			return nil
+		}
+	}
 	return raw
 }
 
