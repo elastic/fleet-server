@@ -142,3 +142,29 @@ func TestVersionIsOnlyEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestNoDetailsOutcomeKeepsStoredMetadata(t *testing.T) {
+	tests := []struct {
+		name     string
+		state    UpgradeDetailsState
+		metadata *model.Metadata
+		want     upgradeOutcome
+	}{
+		{"failure keeps the stored error_msg", UpgradeDetailsStateUPGFAILED, &model.Metadata{ErrorMsg: "failed to get upgrade artifact"}, upgradeOutcome{errMsg: "failed to get upgrade artifact"}},
+		{"failure without stored metadata is generic", UpgradeDetailsStateUPGFAILED, nil, upgradeOutcome{errMsg: "upgrade failed"}},
+		{"failure with an empty stored error_msg is generic", UpgradeDetailsStateUPGFAILED, &model.Metadata{}, upgradeOutcome{errMsg: "upgrade failed"}},
+		{"rollback keeps the stored reason", UpgradeDetailsStateUPGROLLBACK, &model.Metadata{Reason: "watch failed"}, upgradeOutcome{errMsg: "upgrade rolled back: watch failed", rollback: true}},
+		{"rollback without stored metadata is generic", UpgradeDetailsStateUPGROLLBACK, nil, upgradeOutcome{errMsg: "upgrade rolled back", rollback: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &model.Agent{
+				UpgradeStartedAt: "2026-01-01T00:00:00Z",
+				UpgradeDetails:   &model.UpgradeDetails{ActionID: "test-action", State: string(tc.state), Metadata: tc.metadata},
+			}
+			outcome, record := noDetailsOutcome(agent, "")
+			assert.True(t, record)
+			assert.Equal(t, tc.want, outcome)
+		})
+	}
+}

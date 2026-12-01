@@ -89,18 +89,26 @@ func checkinRecordsUpgradeResult(ud *model.UpgradeDetails, actionID string) bool
 // without upgrade_details; ver is non-empty when the agent's version changed.
 //   - A stored UPG_WATCHING, or a changed version, means the upgrade completed: a success.
 //   - A stored UPG_FAILED or UPG_ROLLBACK whose upgrade_started_at is still set has no result yet
-//     (creating it failed when it was reported, see processUpgradeDetails), so it is recorded now.
-//     The error text is not stored, so it is generic. Once the result exists upgrade_started_at is
-//     cleared and nothing more is recorded.
+//     (creating it failed when it was reported, see processUpgradeDetails), so it is recorded now,
+//     with the error_msg or reason stored in the details (a generic error without them). Once the
+//     result exists upgrade_started_at is cleared and nothing more is recorded.
 //   - Any other stored state, e.g. UPG_SCHEDULED after the agent dropped the queued upgrade on a
 //     cancel action, never ran: nothing is recorded.
 func noDetailsOutcome(agent *model.Agent, ver string) (outcome upgradeOutcome, record bool) {
 	unsettled := agent.UpgradeStartedAt != ""
+	var stored model.Metadata
+	if m := agent.UpgradeDetails.Metadata; m != nil {
+		stored = *m
+	}
 	switch agent.UpgradeDetails.State {
 	case string(UpgradeDetailsStateUPGFAILED):
-		return upgradeOutcome{errMsg: "upgrade failed"}, unsettled
+		errMsg := stored.ErrorMsg
+		if errMsg == "" {
+			errMsg = "upgrade failed"
+		}
+		return upgradeOutcome{errMsg: errMsg}, unsettled
 	case string(UpgradeDetailsStateUPGROLLBACK):
-		return upgradeOutcome{errMsg: rollbackError(nil), rollback: true}, unsettled
+		return upgradeOutcome{errMsg: rollbackMessage(stored.Reason), rollback: true}, unsettled
 	case string(UpgradeDetailsStateUPGWATCHING):
 		return upgradeOutcome{}, true
 	}
@@ -122,21 +130,29 @@ func versionIsOnlyEvidence(ud *model.UpgradeDetails, ver string) bool {
 // rollbackError builds the action result error for a UPG_ROLLBACK state from metadata.reason, e.g.
 // "upgrade rolled back: watch failed". UPG_ROLLBACK carries no error_msg.
 func rollbackError(m *UpgradeDetails_Metadata) string {
-	const msg = "upgrade rolled back"
 	if m == nil {
-		return msg
+		return rollbackMessage("")
 	}
 	raw, err := m.MarshalJSON()
 	if err != nil {
-		return msg
+		return rollbackMessage("")
 	}
 	var meta struct {
 		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(raw, &meta); err != nil || meta.Reason == "" {
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return rollbackMessage("")
+	}
+	return rollbackMessage(meta.Reason)
+}
+
+// rollbackMessage is the action result error for a rolled back upgrade, with the reason if known.
+func rollbackMessage(reason string) string {
+	const msg = "upgrade rolled back"
+	if reason == "" {
 		return msg
 	}
-	return msg + ": " + meta.Reason
+	return msg + ": " + reason
 }
 
 // createUpgradeResult creates the UPGRADE action result for the agent (no refresh, an existing

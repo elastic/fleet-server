@@ -134,6 +134,7 @@ func Test_Upgrade_Results(t *testing.T) {
 		res := u.waitResults()
 		require.Equal(t, "upgrade rolled back: watch failed", res[0].Error)
 		require.Empty(t, u.agent().UpgradeStartedAt)
+		require.Equal(t, map[string]any{"reason": "watch failed"}, u.storedUpgradeDetails()["metadata"], "the reason stays in the stored details for troubleshooting")
 
 		// The agent reports UPG_ROLLBACK on every check-in while its marker exists.
 		u.checkin(api.UpgradeDetailsStateUPGROLLBACK, map[string]any{"reason": "watch failed"})
@@ -153,17 +154,17 @@ func Test_Upgrade_Results(t *testing.T) {
 		u := newUpgradeTest(t, ctx, srv)
 
 		// upgrade_started_at is still set: the result create failed when UPG_FAILED was reported.
-		u.storeUpgradeDetails("UPG_FAILED")
+		u.storeUpgradeDetails("UPG_FAILED", map[string]any{"failed_state": "UPG_EXTRACTING", "error_msg": "extract failed"})
 		u.checkinNoDetails()
 		res := u.waitResults()
-		require.Equal(t, "upgrade failed", res[0].Error)
+		require.Equal(t, "extract failed", res[0].Error, "the stored error_msg is kept")
 		require.Empty(t, u.agent().UpgradeStartedAt)
 	})
 
 	t.Run("requested rollback whose result could not be created is recorded as a success", func(t *testing.T) {
 		u := newUpgradeTestWithData(t, ctx, srv, `{"version":"9.3.0","rollback":true}`)
 
-		u.storeUpgradeDetails("UPG_ROLLBACK")
+		u.storeUpgradeDetails("UPG_ROLLBACK", map[string]any{"reason": "manual rollback requested to version 9.3.0"})
 		u.checkinNoDetails()
 		res := u.waitResults()
 		require.Empty(t, res[0].Error)
@@ -407,9 +408,13 @@ func (u *upgradeTest) startLaterUpgrade() {
 
 // storeUpgradeDetails stores upgrade_details in the given state on the agent, as left by a check-in
 // whose result could not be created.
-func (u *upgradeTest) storeUpgradeDetails(state string) {
+func (u *upgradeTest) storeUpgradeDetails(state string, metadata map[string]any) {
 	u.t.Helper()
-	body, err := bulk.UpdateFields{dl.FieldUpgradeDetails: map[string]any{"action_id": u.actionID, "state": state}}.Marshal()
+	details := map[string]any{"action_id": u.actionID, "state": state}
+	if metadata != nil {
+		details["metadata"] = metadata
+	}
+	body, err := bulk.UpdateFields{dl.FieldUpgradeDetails: details}.Marshal()
 	require.NoError(u.t, err)
 	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
 }
@@ -514,6 +519,22 @@ func (u *upgradeTest) waitResults() []model.ActionResult {
 		return len(res) == 1
 	}, 10*time.Second, 500*time.Millisecond, "expected a result for the UPGRADE action")
 	return res
+}
+
+// storedUpgradeDetails returns the upgrade_details as stored in the agent document, including the
+// attributes the typed model does not decode.
+func (u *upgradeTest) storedUpgradeDetails() map[string]any {
+	u.t.Helper()
+	res, err := u.srv.bulker.Client().Get(".fleet-agents", u.agentID)
+	require.NoError(u.t, err)
+	defer res.Body.Close()
+	var out struct {
+		Source struct {
+			UpgradeDetails map[string]any `json:"upgrade_details"`
+		} `json:"_source"`
+	}
+	require.NoError(u.t, json.NewDecoder(res.Body).Decode(&out))
+	return out.Source.UpgradeDetails
 }
 
 func (u *upgradeTest) agent() model.Agent {

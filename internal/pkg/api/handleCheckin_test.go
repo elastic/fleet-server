@@ -1332,6 +1332,20 @@ func TestProcessUpgradeDetails(t *testing.T) {
 			cache:   emptyCache,
 			err:     nil,
 		}, {
+			name:    "checkin details nil records an unsettled failure with its stored error_msg",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_FAILED", Metadata: &model.Metadata{ErrorMsg: "failed to get upgrade artifact"}}},
+			details: nil,
+			bulk:    bulkOf(withResult("failed to get upgrade artifact"), withUpdate(mock.Anything)),
+			cache:   emptyCache,
+			err:     nil,
+		}, {
+			name:    "checkin details nil records an unsettled rollback with its stored reason",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_ROLLBACK", Metadata: &model.Metadata{Reason: "watch failed"}}},
+			details: nil,
+			bulk:    bulkOf(withResult("upgrade rolled back: watch failed"), withUpdate(mock.Anything)),
+			cache:   emptyCache,
+			err:     nil,
+		}, {
 			name:    "checkin details nil completes a stored upgrade, success result created",
 			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_WATCHING"}},
 			details: nil,
