@@ -38,9 +38,9 @@ func (m *mockMonitor) GetCheckpoint() sqn.SeqNo {
 	return args.Get(0).(sqn.SeqNo) //nolint:errcheck // we don't need to check here
 }
 
-func (s Sub) receiveActions() []model.Action {
+func receiveActions(sub Sub) []model.Action {
 	select {
-	case actions := <-s.Ch():
+	case actions := <-sub.Ch():
 		return actions
 	default:
 		return nil
@@ -480,6 +480,6 @@ func TestDispatcherSendsNothingWhenTheAgentHasAllActions(t *testing.T) {
 		}`),
 	}})
 
-	actions := sub.receiveActions()
+	actions := receiveActions(sub)
 	assert.Nil(t, actions, "the agent was woken up without new actions")
 }
