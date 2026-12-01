@@ -577,8 +577,8 @@ func parseGitHubOwnerRepo(remoteURL string) (owner, repo string, ok bool) {
 	if !strings.HasPrefix(remoteURL, prefix) {
 		return "", "", false
 	}
-	path := strings.TrimSuffix(strings.TrimPrefix(remoteURL, prefix), ".git")
-	path = strings.Trim(path, "/")
+	path := strings.Trim(strings.TrimPrefix(remoteURL, prefix), "/")
+	path = strings.TrimSuffix(path, ".git")
 	parts := strings.Split(path, "/")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 		return "", "", false

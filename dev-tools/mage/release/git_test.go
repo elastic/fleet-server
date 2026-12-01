@@ -308,6 +308,7 @@ func TestParseGitHubOwnerRepo(t *testing.T) {
 	}{
 		{testGitHubHTTPS, "elastic", "fleet-server", true},
 		{"https://github.com/elastic/fleet-server", "elastic", "fleet-server", true},
+		{"https://github.com/elastic/fleet-server.git/", "elastic", "fleet-server", true},
 		{"https://github.com/Fr4nc1sc0/fleet-server.git", "Fr4nc1sc0", "fleet-server", true},
 		{"https://example.com/elastic/fleet-server.git", "", "", false},
 		{"file:///tmp/repo.git", "", "", false},
