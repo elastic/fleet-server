@@ -481,7 +481,8 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 
 	// Handle upgrade details for agents using the new 8.11 upgrade details field of the checkin.
 	// Older agents will communicate any issues with upgrades via the Ack endpoint.
-	if err := ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver); err != nil {
+	ver, err = ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver)
+	if err != nil {
 		return fmt.Errorf("failed to update upgrade_details: %w", err)
 	}
 
@@ -702,14 +703,20 @@ func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, ag
 // When the checkin upgrade_details is non-nil, the details are validated: action_id is checked and
 // upgrade_details.metadata is validated based on upgrade_details.state, then the agent doc is updated.
 // ver is the agent's new version string if it differs from the stored version, or empty if unchanged.
-func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) error {
+//
+// It returns the version to save for the agent: ver, or empty when the upgrade result could not be
+// recorded and the version change is the only sign that the upgrade completed. Keeping the stored
+// version lets the next check-in see the change again and retry.
+func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) (string, error) {
 	if details == nil {
-		err := ct.markUpgradeComplete(ctx, agent, ver)
-		if err != nil {
-			return err
-		}
-		return nil
+		return ct.markUpgradeComplete(ctx, agent, ver)
 	}
+	return ver, ct.storeUpgradeDetails(ctx, agent, details)
+}
+
+// storeUpgradeDetails validates the check-in upgrade_details, records the upgrade result when the
+// upgrade ended, and stores the details on the agent document.
+func (ct *CheckinT) storeUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails) error {
 	// update docs with in progress details
 	vSpan, vCtx := apm.StartSpan(ctx, "Check update action", "validate")
 
@@ -861,10 +868,10 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 }
 
-func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) error {
+func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) (string, error) {
 	// NOP: no upgrade in progress and no stored upgrade state to clear.
 	if agent.UpgradeDetails == nil && agent.UpgradeStartedAt == "" {
-		return nil
+		return ver, nil
 	}
 	// NOP: upgrade was dispatched (upgrade_started_at is set) but the agent has not yet changed
 	// version and has sent no upgrade_details — it has not yet received or completed the upgrade
@@ -882,7 +889,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 			t, err = time.Parse(time.RFC3339Nano, agent.UpgradeStartedAt)
 		}
 		if err != nil || time.Since(t) < ct.stalenessThreshold() {
-			return nil
+			return ver, nil
 		}
 		// Stale: clear upgrade_started_at without setting upgraded_at (outcome unknown).
 		span, ctx := apm.StartSpan(ctx, "Clear stale upgrade", "update")
@@ -894,9 +901,9 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		}
 		body, err := doc.Marshal()
 		if err != nil {
-			return err
+			return ver, err
 		}
-		return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
@@ -912,7 +919,11 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 				// Do not fail the check-in (the agent must still report its health and receive
 				// actions), and keep the stored upgrade_details so the next check-in tries again.
 				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, ud.ActionID).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
-				return nil
+				if versionIsOnlyEvidence(ud, ver) {
+					// Do not save the new version: the next check-in must still see the change.
+					return "", nil
+				}
+				return ver, nil
 			}
 		}
 	}
@@ -927,9 +938,9 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	}
 	body, err := doc.Marshal()
 	if err != nil {
-		return err
+		return ver, err
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated

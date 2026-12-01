@@ -107,6 +107,18 @@ func noDetailsOutcome(agent *model.Agent, ver string) (outcome upgradeOutcome, r
 	return upgradeOutcome{}, ver != ""
 }
 
+// versionIsOnlyEvidence reports whether, for an agent that checked in without upgrade_details, the
+// change of the agent's version (ver is non-empty) is the only sign that the stored upgrade
+// completed. The other states are decided from the stored state, and so do not depend on seeing the
+// version change again; see noDetailsOutcome.
+func versionIsOnlyEvidence(ud *model.UpgradeDetails, ver string) bool {
+	switch ud.State {
+	case string(UpgradeDetailsStateUPGFAILED), string(UpgradeDetailsStateUPGROLLBACK), string(UpgradeDetailsStateUPGWATCHING):
+		return false
+	}
+	return ver != ""
+}
+
 // rollbackError builds the action result error for a UPG_ROLLBACK state from metadata.reason, e.g.
 // "upgrade rolled back: watch failed". UPG_ROLLBACK carries no error_msg.
 func rollbackError(m *UpgradeDetails_Metadata) string {

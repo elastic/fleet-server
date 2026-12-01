@@ -120,3 +120,25 @@ func TestUpgradeStartedAtBelongsTo(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionIsOnlyEvidence(t *testing.T) {
+	tests := []struct {
+		name  string
+		state UpgradeDetailsState
+		ver   string
+		want  bool
+	}{
+		{"restarting upgrade, version changed", UpgradeDetailsStateUPGRESTARTING, "9.4.0", true},
+		{"downloading upgrade, version changed (fast upgrade)", UpgradeDetailsStateUPGDOWNLOADING, "9.4.0", true},
+		{"version unchanged", UpgradeDetailsStateUPGRESTARTING, "", false},
+		{"watched upgrade is decided from its state", UpgradeDetailsStateUPGWATCHING, "9.4.0", false},
+		{"failed upgrade is decided from its state", UpgradeDetailsStateUPGFAILED, "9.4.0", false},
+		{"rolled back upgrade is decided from its state", UpgradeDetailsStateUPGROLLBACK, "9.3.0", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ud := &model.UpgradeDetails{ActionID: "test-action", State: string(tc.state)}
+			assert.Equal(t, tc.want, versionIsOnlyEvidence(ud, tc.ver))
+		})
+	}
+}

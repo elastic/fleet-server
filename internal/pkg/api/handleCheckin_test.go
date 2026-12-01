@@ -619,6 +619,7 @@ func TestProcessUpgradeDetails(t *testing.T) {
 		agent   *model.Agent
 		details *UpgradeDetails
 		ver     string
+		wantVer *string // the version to save, when checked
 		bulk    func() *ftesting.MockBulk
 		cache   func() *testcache.MockCache
 		err     error
@@ -1304,6 +1305,33 @@ func TestProcessUpgradeDetails(t *testing.T) {
 			cache:   emptyCache,
 			err:     nil,
 		}, {
+			name:    "checkin details nil result create error keeps the stored version when the version change is the only sign of success",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_RESTARTING"}},
+			details: nil,
+			ver:     "9.4.0",
+			wantVer: new(""),
+			bulk:    bulkOf(withResultError),
+			cache:   emptyCache,
+			err:     nil,
+		}, {
+			name:    "checkin details nil result create error saves the version when the stored state shows the upgrade completed",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_WATCHING"}},
+			details: nil,
+			ver:     "9.4.0",
+			wantVer: new("9.4.0"),
+			bulk:    bulkOf(withResultError),
+			cache:   emptyCache,
+			err:     nil,
+		}, {
+			name:    "checkin details nil saves the version once the result is recorded",
+			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeStartedAt: "2026-01-01T00:00:00Z", UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_RESTARTING"}},
+			details: nil,
+			ver:     "9.4.0",
+			wantVer: new("9.4.0"),
+			bulk:    bulkOf(withResult(""), withUpdate(mock.Anything)),
+			cache:   emptyCache,
+			err:     nil,
+		}, {
 			name:    "checkin details nil completes a stored upgrade, success result created",
 			agent:   &model.Agent{ESDocument: esd, Agent: &model.AgentMetadata{ID: "test-agent"}, UpgradeDetails: &model.UpgradeDetails{ActionID: "test-action", State: "UPG_WATCHING"}},
 			details: nil,
@@ -1329,7 +1357,10 @@ func TestProcessUpgradeDetails(t *testing.T) {
 				bulker: mBulk,
 			}
 
-			err := ct.processUpgradeDetails(context.Background(), tc.agent, tc.details, tc.ver)
+			gotVer, err := ct.processUpgradeDetails(context.Background(), tc.agent, tc.details, tc.ver)
+			if tc.wantVer != nil {
+				assert.Equal(t, *tc.wantVer, gotVer, "version to save")
+			}
 			if tc.err == nil {
 				assert.NoError(t, err)
 			} else {
