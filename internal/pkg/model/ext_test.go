@@ -315,8 +315,10 @@ func TestPolicyDataFeatureEnabled(t *testing.T) {
 }
 
 func TestActionForAgent(t *testing.T) {
+	agents := []string{"agent-0", "agent-1", "agent-2", "agent-3"}
 	tests := []struct {
 		name          string
+		agents        []string
 		startTime     string
 		rollout       int64
 		position      int
@@ -324,52 +326,86 @@ func TestActionForAgent(t *testing.T) {
 		wantErr       bool
 	}{{
 		name:     "an action without start time stays without start time",
+		agents:   agents,
 		position: 2,
 	}, {
 		name:          "the first agent of an action without rollout starts at the start time",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		wantStartTime: "2022-01-02T12:00:00Z",
 	}, {
 		name:          "a later agent of an action without rollout starts at the start time",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		position:      2,
 		wantStartTime: "2022-01-02T12:00:00Z",
 	}, {
 		name:          "the last agent of an action without rollout starts at the start time",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		position:      3,
 		wantStartTime: "2022-01-02T12:00:00Z",
 	}, {
 		name:          "the first agent of a rollout starts at the start time",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		rollout:       600,
 		wantStartTime: "2022-01-02T12:00:00Z",
 	}, {
 		name:          "a later agent of a rollout starts at its share of the rollout",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		rollout:       600,
 		position:      2,
 		wantStartTime: "2022-01-02T12:05:00Z",
 	}, {
 		name:          "the last agent of a rollout starts before the end of the rollout",
+		agents:        agents,
 		startTime:     "2022-01-02T12:00:00Z",
 		rollout:       600,
 		position:      3,
 		wantStartTime: "2022-01-02T12:07:30Z",
 	}, {
 		name:      "an action with an invalid start time is an error",
+		agents:    agents,
 		startTime: "not a time",
 		rollout:   600,
 		position:  2,
 		wantErr:   true,
+	}, {
+		name:      "an action with no agents is an error",
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  0,
+		wantErr:   true,
+	}, {
+		name:      "a negative position is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  -1,
+		wantErr:   true,
+	}, {
+		name:      "a position equal to the agent count is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  len(agents),
+		wantErr:   true,
+	}, {
+		name:      "a position past the agent count is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  len(agents) + 1,
+		wantErr:   true,
 	}}
-	agents := []string{"agent-0", "agent-1", "agent-2", "agent-3"}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			action := Action{
 				ActionID:               "action-1",
 				Type:                   "UPGRADE",
-				Agents:                 slices.Clone(agents),
+				Agents:                 slices.Clone(tt.agents),
 				StartTime:              tt.startTime,
 				RolloutDurationSeconds: tt.rollout,
 			}
@@ -386,7 +422,7 @@ func TestActionForAgent(t *testing.T) {
 			want.StartTime = tt.wantStartTime
 			assert.Equal(t, want, got)
 
-			assert.Equal(t, agents, action.Agents)
+			assert.Equal(t, tt.agents, action.Agents)
 			assert.Equal(t, tt.startTime, action.StartTime)
 		})
 	}

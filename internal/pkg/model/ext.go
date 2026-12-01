@@ -178,6 +178,9 @@ func (a Action) ForAgent(i int) (Action, error) {
 // rolloutStartTime returns a start time between start and start+rollout for the agent at
 // position i of total agents. As i < total, the start time is always before start+rollout.
 func rolloutStartTime(start string, rollout time.Duration, i, total int) (string, error) {
+	if i < 0 || i >= total {
+		return "", fmt.Errorf("agent index %d out of range for %d agents", i, total)
+	}
 	if start == "" {
 		return "", nil
 	}
