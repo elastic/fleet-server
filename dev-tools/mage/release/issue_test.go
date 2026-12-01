@@ -58,6 +58,9 @@ func TestBuildReleaseIssueBodyMajorMinorSection(t *testing.T) {
 	if !strings.Contains(minorBody, "elastic/fleet-server/labels/release") {
 		t.Fatal("body should link fleet-server release label")
 	}
+	if !strings.Contains(minorBody, managedPRsEndMarker) {
+		t.Fatal("body should include the managed PRs end marker")
+	}
 
 	patchBody := buildReleaseIssueBody(false, nil, nil)
 	if strings.Contains(patchBody, "### Only For Major/Minor Releases") {
@@ -234,8 +237,63 @@ Keep me when the PR list was empty.
 	updated, changed := mergeReleaseIssueBody(existing, false, []string{testPRURL10})
 	require.True(t, changed)
 	require.Contains(t, updated, "- [ ] "+testPRURL10)
+	require.Contains(t, updated, managedPRsEndMarker)
 	require.Contains(t, updated, "## Notes")
 	require.Contains(t, updated, "Keep me when the PR list was empty.")
+}
+
+func TestMergeReleaseIssueBodyPreservesNonPRChecklistTasks(t *testing.T) {
+	existing := `## PRs
+
+- [x] ` + testPRURL10 + `
+
+- [ ] Verify artifacts before publishing
+
+## Notes
+
+Keep me.
+`
+	updated, changed := mergeReleaseIssueBody(existing, false, []string{
+		testPRURL10,
+		testPRURL11,
+	})
+	require.True(t, changed)
+	require.Contains(t, updated, "- [ ] "+testPRURL11)
+	require.Contains(t, updated, managedPRsEndMarker)
+	require.Contains(t, updated, "- [ ] Verify artifacts before publishing")
+	require.Contains(t, updated, "## Notes")
+
+	markerIdx := strings.Index(updated, managedPRsEndMarker)
+	taskIdx := strings.Index(updated, "- [ ] Verify artifacts before publishing")
+	require.Greater(t, taskIdx, markerIdx, "operator task must stay after the managed end marker")
+}
+
+func TestMergeReleaseIssueBodyUsesEndMarkerWhenPresent(t *testing.T) {
+	existing := `## PRs
+
+- [x] ` + testPRURL10 + `
+
+` + managedPRsEndMarker + `
+
+- [ ] Verify artifacts before publishing
+
+Operator note below the marker.
+`
+	updated, changed := mergeReleaseIssueBody(existing, false, []string{
+		testPRURL10,
+		testPRURL11,
+	})
+	require.True(t, changed)
+	require.Contains(t, updated, "- [ ] "+testPRURL11)
+	require.Contains(t, updated, "- [ ] Verify artifacts before publishing")
+	require.Contains(t, updated, "Operator note below the marker.")
+
+	again, changedAgain := mergeReleaseIssueBody(updated, false, []string{
+		testPRURL10,
+		testPRURL11,
+	})
+	require.False(t, changedAgain)
+	require.Contains(t, again, "- [ ] Verify artifacts before publishing")
 }
 
 func TestEnsureReleaseIssueTrackerDryRun(t *testing.T) {

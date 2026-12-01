@@ -15,8 +15,14 @@ import (
 	"github.com/google/go-github/v68/github"
 )
 
-// globalReleaseTrackerURL is the ingest-wide release tracker linked from every Fleet Server release issue.
-const globalReleaseTrackerURL = "https://github.com/elastic/ingest-dev/issues/8866"
+const (
+	// globalReleaseTrackerURL is the ingest-wide release tracker linked from every Fleet Server release issue.
+	globalReleaseTrackerURL = "https://github.com/elastic/ingest-dev/issues/8866"
+	// managedPRsEndMarker bounds the automation-managed PR checklist under "## PRs".
+	// Text after this HTML comment is preserved across tracker updates.
+	managedPRsEndMarker = "<!-- fleet-server:managed-prs-end -->"
+	emptyPRChecklist    = "_No related Fleet Server release PRs discovered yet._"
+)
 
 var (
 	prCheckboxLineRE = regexp.MustCompile(`(?m)^- \[([ xX])\] (https://github\.com/[^/]+/[^/]+/pull/\d+)\s*$`)
@@ -195,14 +201,13 @@ func buildReleaseIssueBody(majorMinor bool, prURLs []string, checked map[string]
 	b.WriteString("- [ ] [Forward port](https://github.com/elastic/ingest-dev/blob/main/fleet-platform/releases.md#changelog-forward-ports) the changelog.\n")
 
 	b.WriteString("\n## PRs\n\n")
-	b.WriteString(formatPRChecklist(prURLs, checked))
-	b.WriteString("\n")
+	b.WriteString(formatManagedPRsBlock(prURLs, checked))
 	return b.String()
 }
 
 func formatPRChecklist(prURLs []string, checked map[string]bool) string {
 	if len(prURLs) == 0 {
-		return "_No related Fleet Server release PRs discovered yet._\n"
+		return emptyPRChecklist + "\n"
 	}
 	var b strings.Builder
 	for _, u := range prURLs {
@@ -215,9 +220,15 @@ func formatPRChecklist(prURLs []string, checked map[string]bool) string {
 	return b.String()
 }
 
+// formatManagedPRsBlock returns the PR checklist plus the end marker that bounds
+// automation-owned content under "## PRs".
+func formatManagedPRsBlock(prURLs []string, checked map[string]bool) string {
+	return strings.TrimRight(formatPRChecklist(prURLs, checked), "\n") + "\n\n" + managedPRsEndMarker + "\n"
+}
+
 // mergeReleaseIssueBody updates an existing issue body with missing tracker link and PR URLs.
-// Checklist item checkboxes outside the PRs section are left untouched. Text and headings
-// after the managed PR list are preserved across updates.
+// Checklist item checkboxes outside the PRs section are left untouched. Text after the
+// managed-prs end marker (or, for legacy bodies, after the PR checklist) is preserved.
 func mergeReleaseIssueBody(existingBody string, isMajorMinor bool, prURLs []string) (string, bool) {
 	existingChecked := extractPRCheckboxes(existingBody)
 	allURLs := mergePRURLs(prURLs, keys(existingChecked))
@@ -237,22 +248,22 @@ func mergeReleaseIssueBody(existingBody string, isMajorMinor bool, prURLs []stri
 	const prSection = "## PRs"
 	before, after, ok := strings.Cut(body, prSection)
 	if !ok {
-		updated := strings.TrimRight(body, "\n") + "\n\n" + prSection + "\n\n" + formatPRChecklist(allURLs, existingChecked)
+		updated := strings.TrimRight(body, "\n") + "\n\n" + prSection + "\n\n" + formatManagedPRsBlock(allURLs, existingChecked)
 		return updated, true
 	}
 
-	oldPRBlock, trailing := splitPRSectionAndTrailing(after)
+	oldPRBlock, trailing, hadMarker := splitPRSectionAndTrailing(after)
 	newPRBlock := formatPRChecklist(allURLs, existingChecked)
 
 	oldURLs := keys(extractPRCheckboxes(oldPRBlock))
-	if !sameStringSet(oldURLs, allURLs) || normalizePRSection(oldPRBlock) != normalizePRSection(newPRBlock) {
+	if !sameStringSet(oldURLs, allURLs) || normalizePRSection(oldPRBlock) != normalizePRSection(newPRBlock) || !hadMarker {
 		changed = true
 	}
 	if !changed {
 		return existingBody, false
 	}
 
-	updated := strings.TrimRight(before, "\n") + "\n\n" + prSection + "\n\n" + newPRBlock
+	updated := strings.TrimRight(before, "\n") + "\n\n" + prSection + "\n\n" + formatManagedPRsBlock(allURLs, existingChecked)
 	if trailing != "" {
 		updated = strings.TrimRight(updated, "\n") + "\n\n" + trailing
 	}
@@ -260,9 +271,14 @@ func mergeReleaseIssueBody(existingBody string, isMajorMinor bool, prURLs []stri
 }
 
 // splitPRSectionAndTrailing splits content after the "## PRs" heading into the managed
-// PR checklist (checkbox lines and the empty-list placeholder) and any trailing text.
-func splitPRSectionAndTrailing(after string) (prBlock, trailing string) {
+// PR checklist and any trailing text. Prefer the explicit end marker; fall back to a
+// PR-checkbox heuristic for older issue bodies that predate the marker.
+func splitPRSectionAndTrailing(after string) (prBlock, trailing string, hadMarker bool) {
 	content := strings.TrimPrefix(after, "\n")
+	if before, afterMarker, ok := strings.Cut(content, managedPRsEndMarker); ok {
+		return strings.TrimRight(before, "\n"), strings.TrimLeft(afterMarker, "\n"), true
+	}
+
 	lines := strings.Split(content, "\n")
 
 	i := 0
@@ -273,32 +289,21 @@ func splitPRSectionAndTrailing(after string) (prBlock, trailing string) {
 	managedEnd := i
 	for managedEnd < len(lines) {
 		trimmed := strings.TrimSpace(lines[managedEnd])
-		if trimmed == "" {
-			j := managedEnd + 1
-			for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
-				j++
-			}
-			if j < len(lines) && isManagedPRChecklistLine(strings.TrimSpace(lines[j])) {
-				managedEnd = j
-				continue
-			}
-			break
-		}
-		if isManagedPRChecklistLine(trimmed) {
+		if trimmed == "" || isManagedPRChecklistLine(trimmed) {
 			managedEnd++
 			continue
 		}
 		break
 	}
 
-	return strings.Join(lines[i:managedEnd], "\n"), strings.Join(lines[managedEnd:], "\n")
+	return strings.Join(lines[i:managedEnd], "\n"), strings.Join(lines[managedEnd:], "\n"), false
 }
 
 func isManagedPRChecklistLine(trimmed string) bool {
-	if strings.HasPrefix(trimmed, "- [") {
+	if trimmed == emptyPRChecklist {
 		return true
 	}
-	return trimmed == "_No related Fleet Server release PRs discovered yet._"
+	return prCheckboxLineRE.MatchString(trimmed)
 }
 
 func keys(m map[string]bool) []string {
