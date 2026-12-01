@@ -5,6 +5,7 @@
 package model
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -314,7 +315,7 @@ func TestPolicyDataFeatureEnabled(t *testing.T) {
 	}
 }
 
-func TestActionForAgent(t *testing.T) {
+func TestActionRollout(t *testing.T) {
 	agents := []string{"agent-0", "agent-1", "agent-2", "agent-3"}
 	tests := []struct {
 		name          string
@@ -323,7 +324,7 @@ func TestActionForAgent(t *testing.T) {
 		rollout       int64
 		position      int
 		wantStartTime string
-		wantErr       bool
+		wantErr       error
 	}{{
 		name:     "an action without start time stays without start time",
 		agents:   agents,
@@ -371,34 +372,34 @@ func TestActionForAgent(t *testing.T) {
 		startTime: "not a time",
 		rollout:   600,
 		position:  2,
-		wantErr:   true,
+		wantErr:   errInvalidStartTime,
 	}, {
 		name:      "an action with no agents is an error",
 		startTime: "2022-01-02T12:00:00Z",
 		rollout:   600,
 		position:  0,
-		wantErr:   true,
+		wantErr:   errAgentIndexOutOfRange,
 	}, {
 		name:      "a negative position is an error",
 		agents:    agents,
 		startTime: "2022-01-02T12:00:00Z",
 		rollout:   600,
 		position:  -1,
-		wantErr:   true,
+		wantErr:   errAgentIndexOutOfRange,
 	}, {
 		name:      "a position equal to the agent count is an error",
 		agents:    agents,
 		startTime: "2022-01-02T12:00:00Z",
 		rollout:   600,
 		position:  len(agents),
-		wantErr:   true,
+		wantErr:   errAgentIndexOutOfRange,
 	}, {
 		name:      "a position past the agent count is an error",
 		agents:    agents,
 		startTime: "2022-01-02T12:00:00Z",
 		rollout:   600,
 		position:  len(agents) + 1,
-		wantErr:   true,
+		wantErr:   errAgentIndexOutOfRange,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -410,16 +411,18 @@ func TestActionForAgent(t *testing.T) {
 				RolloutDurationSeconds: tt.rollout,
 			}
 
-			got, err := action.ForAgent(tt.position)
-			if tt.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
+			rollout, rolloutErr := NewActionRollout(action)
+			got, agentErr := rollout.ForAgent(tt.position)
+
+			err := errors.Join(rolloutErr, agentErr)
+			assert.ErrorIs(t, err, tt.wantErr)
 
 			want := action
 			want.Agents = nil
 			want.StartTime = tt.wantStartTime
+			if errors.Is(tt.wantErr, errAgentIndexOutOfRange) {
+				want = Action{}
+			}
 			assert.Equal(t, want, got)
 
 			assert.Equal(t, tt.agents, action.Agents)
