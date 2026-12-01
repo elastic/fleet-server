@@ -167,7 +167,7 @@ func RunMajorMinorRelease(cfg *ReleaseConfig) error {
 	if err := repo.checkoutBranch(releaseBranch); err != nil {
 		return err
 	}
-	if err := repo.push("origin", cfg.GitHubToken, cfg.ProjectOwner, cfg.ProjectRepo); err != nil {
+	if err := repo.push("origin", cfg.GitHubToken); err != nil {
 		return err
 	}
 
@@ -493,7 +493,7 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 		// Push any local prep commits before reusing the open PR so a re-run that
 		// corrected the branch is reflected on GitHub.
 		if ahead {
-			if err := repo.push("origin", token, opts.Owner, opts.Repo); err != nil {
+			if err := repo.push("origin", token); err != nil {
 				return nil, err
 			}
 		}
@@ -516,7 +516,7 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 		return nil, nil
 	}
 
-	if err := repo.push("origin", token, opts.Owner, opts.Repo); err != nil {
+	if err := repo.push("origin", token); err != nil {
 		return nil, err
 	}
 
