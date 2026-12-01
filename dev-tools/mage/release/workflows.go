@@ -173,7 +173,7 @@ func RunMajorMinorRelease(cfg *ReleaseConfig) error {
 	if err := repo.checkoutBranch(releaseBranch); err != nil {
 		return err
 	}
-	if err := repo.push("origin", cfg.GitHubToken); err != nil {
+	if err := repo.push("origin", cfg.GitHubToken, cfg.ProjectOwner, cfg.ProjectRepo); err != nil {
 		return err
 	}
 
@@ -498,7 +498,7 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 		return nil, err
 	}
 	if ahead {
-		if err := repo.push("origin", token); err != nil {
+		if err := repo.push("origin", token, opts.Owner, opts.Repo); err != nil {
 			return nil, err
 		}
 	}
