@@ -1411,7 +1411,7 @@ func getAgentAndVerifyAPIKeyID(ctx context.Context, bulker bulk.Bulk, agentID st
 	if errors.Is(err, dl.ErrNotFound) {
 		// Return ErrAgentIdentity (403) instead of 404 so an authenticated
 		// agent cannot enumerate whether another agent ID exists.
-		return nil, fmt.Errorf("invalid API Key ID %w", ErrAgentIdentity)
+		return nil, fmt.Errorf("agent not found: %w", ErrAgentIdentity)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("GetAgent: %w", err)
