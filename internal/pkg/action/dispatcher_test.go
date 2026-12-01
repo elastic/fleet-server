@@ -285,6 +285,44 @@ func Test_Dispatcher_Run(t *testing.T) {
 				Type:     "upgrade",
 			}},
 		},
+	}, {
+		name:  "all actions are dispatched when the check-in has an empty sequence number",
+		seqNo: sqn.SeqNo{},
+		getMock: func() *mockMonitor {
+			m := &mockMonitor{}
+			ch := make(chan []es.HitT)
+			go func() {
+				ch <- []es.HitT{{
+					SeqNo: 0,
+					Source: json.RawMessage(`{
+						"action_id": "action-0",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}, {
+					SeqNo: 5,
+					Source: json.RawMessage(`{
+						"action_id": "action-5",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}}
+			}()
+			var rch <-chan []es.HitT = ch
+			m.On("Output").Return(rch)
+			return m
+		},
+		expect: map[string][]model.Action{
+			"agent1": {{
+				SeqNo:    0,
+				ActionID: "action-0",
+				Type:     "upgrade",
+			}, {
+				SeqNo:    5,
+				ActionID: "action-5",
+				Type:     "upgrade",
+			}},
+		},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
