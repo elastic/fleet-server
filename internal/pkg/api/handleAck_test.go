@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
+	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	"github.com/elastic/fleet-server/v7/internal/pkg/policy"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
@@ -1282,7 +1285,22 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 		}
 
 		// Should not panic or propagate the error.
-		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
+		deleted := deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
+		assert.Empty(t, deleted)
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("reports secrets that were already deleted as deleted", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("DeleteSecret", mock.Anything, "secret-1").Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-gone").Return(fmt.Errorf("%q: %w", "secret-gone", bulk.ErrSecretNotFound)).Once()
+
+		items := []model.ToRetireAPIKeyIdsItems{
+			{ID: "key-1", SecretID: "secret-1"},
+			{ID: "key-2", SecretID: "secret-gone"},
+		}
+		deleted := deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
+		assert.Equal(t, []string{"secret-1", "secret-gone"}, deleted)
 		bulker.AssertExpectations(t)
 	})
 
@@ -1295,4 +1313,88 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
 		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
 	})
+}
+
+func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
+	// captureRemovedIDs records the IDs that agent update scripts remove from the default output.
+	captureRemovedIDs := func(t *testing.T, bulker *ftesting.MockBulk) *[]string {
+		var removedIDs []string
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+			body, ok := args.Get(3).([]byte)
+			require.True(t, ok)
+			var req struct {
+				Script struct {
+					Params struct {
+						OutputName string   `json:"output_name"`
+						IDs        []string `json:"ids"`
+					} `json:"params"`
+				} `json:"script"`
+			}
+			require.NoError(t, json.Unmarshal(body, &req))
+			assert.Equal(t, "default", req.Script.Params.OutputName)
+			removedIDs = append(removedIDs, req.Script.Params.IDs...)
+		}).Return(nil)
+		return &removedIDs
+	}
+
+	t.Run("removes records whose key was invalidated and secret deleted", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "key2", "key3"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret3").Return(errors.New("delete failed")).Once()
+		removedIDs := captureRemovedIDs(t, bulker)
+
+		toRetire := []model.ToRetireAPIKeyIdsItems{
+			{ID: "key1", SecretID: "secret1"},
+			{ID: "key2"},
+			{ID: "key3", SecretID: "secret3"},
+		}
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "", toRetire, "default")
+		require.NoError(t, err)
+
+		assert.Equal(t, []string{"key1", "key2"}, *removedIDs)
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("keeps records when invalidation fails", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(errors.New("invalidate failed")).Once()
+
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "",
+			[]model.ToRetireAPIKeyIdsItems{{ID: "key1"}}, "default")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	for _, tc := range []struct {
+		name           string
+		currentType    string
+		wantRemovedIDs []string
+	}{
+		{name: "removes records invalidated on the primary cluster for an elasticsearch output", currentType: policy.OutputTypeElasticsearch, wantRemovedIDs: []string{"key1"}},
+		{name: "keeps records invalidated on the primary cluster for an output that is no longer elasticsearch", currentType: policy.OutputTypeLogstash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			bulker.On("GetBulker", "default").Return(nil)
+			bulker.On("GetBulker", "es1").Return(nil)
+			bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+				Hits: []es.HitT{{
+					Source: []byte(`{"data":{"outputs":{"es1":{"type":"` + tc.currentType + `"}}}}`),
+				}}}, nil).Once()
+			bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "es1", mock.Anything).Return(nil, false, errors.New("no service token"))
+			bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+			removedIDs := captureRemovedIDs(t, bulker)
+
+			toRetire := []model.ToRetireAPIKeyIdsItems{{ID: "key1", Output: "es1", OutputType: policy.OutputTypeElasticsearch}}
+			err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "", toRetire, "default")
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantRemovedIDs, *removedIDs)
+		})
+	}
 }
