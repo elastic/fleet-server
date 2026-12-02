@@ -1054,6 +1054,38 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 	remoteBulker.AssertExpectations(t)
 }
 
+func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesWithSecretServiceToken(t *testing.T) {
+	toRetire := []model.ToRetireAPIKeyIdsItems{{
+		ID:     "toRetire1",
+		Output: "remote1",
+	}}
+
+	remoteBulker := ftesting.NewMockBulk()
+	remoteBulker.On("APIKeyInvalidate", mock.Anything, []string{"toRetire1"}).Return(nil).Once()
+
+	bulker := ftesting.NewMockBulk()
+	bulker.On("GetBulker", "remote1").Return(nil)
+	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{
+			Source: []byte(`{"data":{
+				"outputs":{"remote1":{"type":"remote_elasticsearch","hosts":["https://remote:9200"],"secrets":{"service_token":{"id":"token-secret"}}}},
+				"secret_references":[{"id":"token-secret"}]
+			}}`),
+		}}}, nil).Once()
+	// The mock bulker resolves a secret ID to "<id>_value".
+	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote1", mock.MatchedBy(func(outputs map[string]map[string]any) bool {
+		_, hasSecrets := outputs["remote1"]["secrets"]
+		return outputs["remote1"]["service_token"] == "token-secret_value" && !hasSecrets
+	})).Return(remoteBulker, false, nil).Once()
+
+	ack := &AckT{bulk: bulker}
+	invalidated := invalidateAPIKeys(context.Background(), testlog.SetLogger(t), ack.bulk, toRetire, "")
+
+	assert.Equal(t, []string{"toRetire1"}, invalidated)
+	bulker.AssertExpectations(t)
+	remoteBulker.AssertExpectations(t)
+}
+
 func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 	toRetire := []model.ToRetireAPIKeyIdsItems{{
 		ID:     "toRetire1",

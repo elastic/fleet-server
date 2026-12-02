@@ -1025,6 +1025,8 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			outputPolicy, err = dl.QueryOutputFromPolicy(ctx, bulk, outputName)
 			if err != nil || outputPolicy == nil {
 				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Output policy not found, falling back to primary cluster for key invalidation")
+			} else if err = resolveOutputSecrets(ctx, bulk, outputPolicy, outputName); err != nil {
+				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Failed to read output secrets, falling back to primary cluster for key invalidation")
 			} else {
 				outputBulk, _, err = bulk.CreateAndGetBulker(ctx, zlog, outputName, outputPolicy.Data.Outputs)
 				if err != nil {
@@ -1056,6 +1058,17 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 		invalidated = append(invalidated, outputIds...)
 	}
 	return invalidated
+}
+
+// resolveOutputSecrets replaces the secret references in the named output of the policy, such as a
+// remote Elasticsearch service_token, with their values.
+func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *model.Policy, outputName string) error {
+	secretValues, err := secret.GetSecretValues(ctx, outputPolicy.Data.SecretReferences, bulker)
+	if err != nil {
+		return err
+	}
+	_, err = secret.ProcessOutputSecret(outputPolicy.Data.Outputs[outputName], secretValues)
+	return err
 }
 
 // outputKeysOnPrimary reports whether the output configuration found for outputName creates
