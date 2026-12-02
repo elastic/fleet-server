@@ -129,7 +129,7 @@ func (d *Dispatcher) process(ctx context.Context, hits []es.HitT) {
 
 		rollout, err := model.NewActionRollout(action)
 		if err != nil {
-			zerolog.Ctx(ctx).Error().Err(err).Msg("unable to parse start_time string")
+			zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, action.ActionID).Msg("unable to parse start_time string")
 		}
 		for i, agentID := range action.Agents {
 			if _, ok := d.getSub(agentID); !ok {
@@ -137,7 +137,7 @@ func (d *Dispatcher) process(ctx context.Context, hits []es.HitT) {
 			}
 			agentAction, err := rollout.ForAgent(i)
 			if err != nil {
-				zerolog.Ctx(ctx).Error().Err(err).Msg("unable to build action for agent")
+				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, action.ActionID).Str(ecs.AgentID, agentID).Msg("unable to build action for agent")
 				continue
 			}
 			agentActions[agentID] = append(agentActions[agentID], agentAction)
