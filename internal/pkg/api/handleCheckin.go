@@ -1741,7 +1741,7 @@ func calcPollDuration(zlog zerolog.Logger, pollDuration, setupDuration, jitterDu
 }
 
 // processPolicyDetails handles the agent_policy_id and revision_idx included in the checkin request.
-// The API keys will be managed if the agent reports a new policy id from its last checkin, or if the revision is newer than what the last checkin reported.
+// The API keys will be managed if the agent reports a new policy id from its last checkin, or if the revision is different than what the last checkin reported.
 // It returns the revision idx that should be used when subscribing for new POLICY_CHANGE actons and optional args to use when doing the non-tick checkin.
 func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, req *CheckinRequest) (int64, []checkin.Option, error) {
 	// no details specified or attributes are ignored by config
@@ -1757,20 +1757,9 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 	span.Context.SetLabel(dl.FieldPolicyRevisionIdx, revisionIDX)
 	defer span.End()
 
-	// If revisionidx is greater than recorded, it means that the agent has applied the policy changes
-	// This can happen if the agent is late or retried a check-in.
-	policyProgressed := policyID != agent.AgentPolicyID || revisionIDX > agent.PolicyRevisionIdx
-	if policyID == agent.AgentPolicyID && revisionIDX < agent.PolicyRevisionIdx {
-		zlog.Debug().
-			Str(dl.FieldAgentPolicyID, policyID).
-			Int64("reported_revision_idx", revisionIDX).
-			Int64(dl.FieldPolicyRevisionIdx, agent.PolicyRevisionIdx).
-			Msg("Check-in reports an older policy revision than recorded, ignoring policy details")
-	}
-
-	// update agent doc if the policy id changed or the revision idx advanced
+	// update agent doc if policy id or revision idx does not match
 	var opts []checkin.Option
-	if policyProgressed {
+	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
 		opts = []checkin.Option{
 			checkin.WithAgentPolicyID(policyID),
 			checkin.WithPolicyRevisionIDX(revisionIDX),
@@ -1788,8 +1777,8 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 		revisionIDX = policy.RevisionForce
 	}
 
-	// Update API keys if the policy has changed, or if the revision advanced.
-	if policyProgressed {
+	// Update API keys if the policy has changed, or if the revision differs.
+	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
 		for outputName, output := range agent.Outputs {
 			if output.APIKeyID == "" && len(output.ToRetireAPIKeyIds) == 0 {
 				continue
