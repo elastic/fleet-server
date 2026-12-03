@@ -588,9 +588,7 @@ func updateAPIKey(ctx context.Context,
 	return nil
 }
 
-// removeRetiredAPIKeyRecords removes the retirement records of the output whose API key
-// was invalidated and whose secret, if any, was deleted. Other records are kept so that a
-// later ack, unenroll or inactive agent cleanup retries them.
+// removeRetiredAPIKeyRecords removes the retired records from [toRetireAPIKeyIDs]
 func removeRetiredAPIKeyRecords(ctx context.Context,
 	zlog zerolog.Logger,
 	bulker bulk.Bulk,
@@ -1068,18 +1066,21 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 }
 
 // resolveOutputSecrets replaces the secret references in the named output of the policy, such as a
-// remote Elasticsearch service_token, with their values.
+// remote Elasticsearch service_token, with their values. Outputs that are not remote Elasticsearch
+// are left untouched.
 func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *model.Policy, outputName string) error {
+	output := outputPolicy.Data.Outputs[outputName]
+	if output[policy.FieldOutputType] != policy.OutputTypeRemoteElasticsearch {
+		return nil
+	}
 	secretValues, err := secret.GetSecretValues(ctx, outputPolicy.Data.SecretReferences, bulker)
 	if err != nil {
 		return err
 	}
-	_, err = secret.ProcessOutputSecret(outputPolicy.Data.Outputs[outputName], secretValues)
+	_, err = secret.ProcessOutputSecret(output, secretValues)
 	return err
 }
 
-// deleteRetiredSecrets deletes the secrets of the retired API keys and returns the IDs of the
-// deleted secrets, including secrets that were already deleted.
 func deleteRetiredSecrets(ctx context.Context, zlog zerolog.Logger, bulker bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems) []string {
 	deleted := make([]string, 0, len(toRetireAPIKeyIDs))
 	for _, k := range toRetireAPIKeyIDs {

@@ -1053,7 +1053,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 	remoteBulker.AssertExpectations(t)
 }
 
-func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesWithSecretServiceToken(t *testing.T) {
+func TestInvalidateAPIKeysResolveOutputSecrets(t *testing.T) {
 	toRetire := []model.ToRetireAPIKeyIdsItems{{
 		ID:     "toRetire1",
 		Output: "remote1",
@@ -1084,6 +1084,49 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesWithSecretServiceToken(t *
 	bulker.AssertExpectations(t)
 	remoteBulker.AssertExpectations(t)
 }
+
+// TODO: Will be done by https://github.com/elastic/fleet-server/issues/8410
+// TestInvalidateAPIKeysRemoteOutputChangedToLogstash covers a scenario where a remote ES output is changed to logstash output
+// and the bulker does not contain the remote client to it so we need to build it from the last remote ES config.
+// func TestInvalidateAPIKeysRemoteOutputChangedToLogstash(t *testing.T) {
+// 	toRetire := []model.ToRetireAPIKeyIdsItems{{
+// 		ID:         "remoteKey1",
+// 		Output:     "remote1",
+// 		OutputType: policy.OutputTypeElasticsearch,
+// 	}}
+
+// 	remoteBulker := ftesting.NewMockBulk()
+// 	remoteBulker.On("APIKeyInvalidate", mock.Anything, []string{"remoteKey1"}).Return([]string{"remoteKey1"}, nil).Once()
+
+// 	bulker := ftesting.NewMockBulk()
+// 	bulker.On("GetBulker", "remote1").Return(nil)
+// 	// Newest policy revision first: remote1 is now logstash, the previous revision had it as remote ES.
+// 	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+// 		Hits: []es.HitT{{
+// 			Source: []byte(`{"data":{
+// 				"outputs":{"remote1":{"type":"logstash","hosts":["logstash:5044"]}}
+// 			}}`),
+// 		}, {
+// 			Source: []byte(`{"data":{
+// 				"outputs":{"remote1":{"type":"remote_elasticsearch","hosts":["https://remote:9200"],"secrets":{"service_token":{"id":"token-secret"}}}},
+// 				"secret_references":[{"id":"token-secret"}]
+// 			}}`),
+// 		}}}, nil).Once()
+// 	// The mock bulker resolves a secret ID to "<id>_value".
+// 	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote1", mock.MatchedBy(func(outputs map[string]map[string]any) bool {
+// 		return outputs["remote1"]["type"] == policy.OutputTypeRemoteElasticsearch && outputs["remote1"]["service_token"] == "token-secret_value"
+// 	})).Return(remoteBulker, false, nil).Once()
+// 	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote1", mock.Anything).
+// 		Return(nil, false, errors.New("bulker created from a non remote elasticsearch output")).Maybe()
+// 	// The primary cluster does not have the remote key.
+// 	bulker.On("APIKeyInvalidate", mock.Anything, []string{"remoteKey1"}).Return([]string{}, nil).Maybe()
+
+// 	invalidated := invalidateAPIKeys(context.Background(), testlog.SetLogger(t), bulker, toRetire, "")
+
+// 	assert.Equal(t, []string{"remoteKey1"}, invalidated)
+// 	bulker.AssertExpectations(t)
+// 	remoteBulker.AssertExpectations(t)
+// }
 
 func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 	toRetire := []model.ToRetireAPIKeyIdsItems{{

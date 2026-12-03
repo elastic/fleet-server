@@ -295,10 +295,8 @@ func (p *Output) prepareElasticsearch(
 }
 
 // prepareWithoutAPIKey prepares an output that has no per-agent API key, such as a
-// logstash, kafka or external OTLP output. Keys of removed outputs, and the previous key
-// of this output if it used to have one (e.g. elasticsearch → logstash), are parked on
-// this output's agent doc entry and retired once the agent acks the new policy, so the
-// agent can keep using them until it has switched outputs.
+// logstash, kafka or external OTLP output. API keys of previous outputs are parked on the agent doc
+// so they can be retired when the output is removed.
 func (p *Output) prepareWithoutAPIKey(
 	ctx context.Context,
 	zlog zerolog.Logger,
