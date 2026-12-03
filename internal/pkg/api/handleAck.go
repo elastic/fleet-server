@@ -1007,11 +1007,11 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 	}
 	if len(ids) > 0 {
 		zlog.Info().Strs("fleet.policy.apiKeyIDsToRetire", ids).Msg("Invalidate old API keys")
-		if err := bulk.APIKeyInvalidate(ctx, ids...); err != nil {
+		confirmed, err := bulk.APIKeyInvalidate(ctx, ids...)
+		if err != nil {
 			zlog.Warn().Err(err).Strs("ids", ids).Msg("Failed to invalidate API keys. API keys will be orphaned.")
-		} else {
-			invalidated = append(invalidated, ids...)
 		}
+		invalidated = append(invalidated, confirmed...)
 	}
 	// using remote es bulker to invalidate api key
 	for outputName, outputIds := range remoteIds {
@@ -1043,19 +1043,13 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			outputBulk = bulk
 			usedPrimaryFallback = true
 		}
-		if err := outputBulk.APIKeyInvalidate(ctx, outputIds...); err != nil {
+		confirmed, err := outputBulk.APIKeyInvalidate(ctx, outputIds...)
+		if err != nil {
 			zlog.Warn().Err(err).Strs("ids", outputIds).Str(ecs.PolicyOutputName, outputName).
 				Bool("fallback_to_primary", usedPrimaryFallback).
 				Msg("Failed to invalidate output API keys. API keys will be orphaned.")
-			continue
 		}
-		// Invalidating a key that doesn't exist on the primary cluster succeeds, so a fallback only
-		// counts when the output is known to create its keys there. Otherwise the key may be on a
-		// remote cluster whose output was since changed or removed.
-		if usedPrimaryFallback && !outputKeysOnPrimary(outputPolicy, outputName) {
-			continue
-		}
-		invalidated = append(invalidated, outputIds...)
+		invalidated = append(invalidated, confirmed...)
 	}
 	return invalidated
 }
@@ -1069,20 +1063,6 @@ func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *m
 	}
 	_, err = secret.ProcessOutputSecret(outputPolicy.Data.Outputs[outputName], secretValues)
 	return err
-}
-
-// outputKeysOnPrimary reports whether the output configuration found for outputName creates
-// its API keys on the primary cluster.
-func outputKeysOnPrimary(outputPolicy *model.Policy, outputName string) bool {
-	if outputPolicy == nil {
-		return false
-	}
-	switch outputPolicy.Data.Outputs[outputName]["type"] {
-	case policy.OutputTypeElasticsearch, policy.OutputTypeOTLP:
-		return true
-	default:
-		return false
-	}
 }
 
 // deleteRetiredSecrets deletes the secrets of the retired API keys and returns the IDs of the
