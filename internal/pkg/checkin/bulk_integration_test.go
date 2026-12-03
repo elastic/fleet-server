@@ -16,6 +16,7 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
+	"github.com/elastic/fleet-server/v7/internal/pkg/sqn"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 
@@ -167,4 +168,92 @@ func TestLocalMetadataReplacesRemovedFields(t *testing.T) {
 	assert.Equal(t, []string{"tag-1"}, agent.Tags)
 	assert.JSONEq(t, `{"owner":"team-a"}`, string(agent.UserProvidedMetadata))
 	assert.Empty(t, agent.EffectiveConfig)
+}
+
+// TestLocalMetadataAndRollbacksAcrossCheckins runs consecutive check-ins, each flushed on its own, against
+// one agent document. It verifies that local_metadata is replaced when sent and kept when omitted, and that
+// upgrade.rollbacks is written, cleared by [] or null, and kept when omitted, on both the script and the
+// partial doc write paths.
+func TestLocalMetadataAndRollbacksAcrossCheckins(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+
+	index := dl.FleetAgents
+	bulker := ftesting.SetupBulk(ctx, t)
+	agentID := uuid.Must(uuid.NewV7()).String()
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	initialDoc, err := json.Marshal(model.Agent{
+		Active:      true,
+		EnrolledAt:  now,
+		LastCheckin: now,
+		UpdatedAt:   now,
+	})
+	require.NoError(t, err)
+	_, err = bulker.Create(ctx, index, agentID, initialDoc, bulk.WithRefresh())
+	require.NoError(t, err)
+
+	// wantMeta and wantRollbacks are the values expected in the document after the check-in.
+	steps := []struct {
+		name          string
+		opts          []Option
+		wantMeta      string
+		wantRollbacks []model.AvailableRollback
+	}{{
+		name: "meta and rollbacks are written",
+		opts: []Option{
+			WithMeta([]byte(`{"a":{"x":1,"y":2},"b":1}`)),
+			WithAvailableRollbacks([]byte(`[{"version":"9.4.0"}]`)),
+		},
+		wantMeta:      `{"a":{"x":1,"y":2},"b":1}`,
+		wantRollbacks: []model.AvailableRollback{{Version: "9.4.0"}},
+	}, {
+		name:          "meta with fewer keys replaces the stored meta, omitted rollbacks are kept",
+		opts:          []Option{WithMeta([]byte(`{"a":{"x":1}}`))},
+		wantMeta:      `{"a":{"x":1}}`,
+		wantRollbacks: []model.AvailableRollback{{Version: "9.4.0"}},
+	}, {
+		name:          "omitted meta and rollbacks are kept",
+		opts:          []Option{WithStatus("online")},
+		wantMeta:      `{"a":{"x":1}}`,
+		wantRollbacks: []model.AvailableRollback{{Version: "9.4.0"}},
+	}, {
+		name: "empty rollbacks clear the stored rollbacks on the script path",
+		opts: []Option{
+			WithMeta([]byte(`{"a":{"x":2}}`)),
+			WithAvailableRollbacks([]byte(`[]`)),
+		},
+		wantMeta: `{"a":{"x":2}}`,
+	}, {
+		name:     "rollbacks are written again on the doc path, omitted meta is kept",
+		opts:     []Option{WithAvailableRollbacks([]byte(`[{"version":"9.5.0"}]`))},
+		wantMeta: `{"a":{"x":2}}`,
+		wantRollbacks: []model.AvailableRollback{
+			{Version: "9.5.0"},
+		},
+	}, {
+		name:     "null rollbacks clear the stored rollbacks on the script path",
+		opts:     []Option{WithMeta([]byte(`{"c":1}`)), WithAvailableRollbacks([]byte(`null`))},
+		wantMeta: `{"c":1}`,
+	}}
+
+	bc := NewBulk(bulker)
+	for _, step := range steps {
+		require.NoError(t, bc.CheckIn(agentID, step.opts...), step.name)
+		require.NoError(t, bc.flush(ctx), step.name)
+
+		data, err := bulker.Read(ctx, index, agentID)
+		require.NoError(t, err, step.name)
+		var agent model.Agent
+		require.NoError(t, json.Unmarshal(data, &agent), step.name)
+
+		assert.JSONEq(t, step.wantMeta, string(agent.LocalMetadata), step.name)
+		if step.wantRollbacks == nil {
+			if agent.Upgrade != nil {
+				assert.Empty(t, agent.Upgrade.Rollbacks, step.name)
+			}
+		} else {
+			require.NotNil(t, agent.Upgrade, step.name)
+			assert.Equal(t, step.wantRollbacks, agent.Upgrade.Rollbacks, step.name)
+		}
+	}
 }
