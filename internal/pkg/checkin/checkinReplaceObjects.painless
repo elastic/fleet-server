@@ -20,7 +20,7 @@ if (params.Meta != null) {
 if (params.Components != null) {
   ctx._source.components = params.Components;
 }
-// OpAMP sends the complete health object and Go drops zero values (for example healthy: false), so replace it.
+// Replace health instead of merging, so that fields absent from the new object (for example healthy: false omitted as a zero value) do not keep stale values.
 if (params.OpAMPHealth != null) {
   ctx._source.health = params.OpAMPHealth;
 }

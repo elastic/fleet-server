@@ -1537,7 +1537,7 @@ func parseMeta(zlog zerolog.Logger, agent *model.Agent, req *CheckinRequest) ([]
 		return nil, fmt.Errorf("parseMeta request: %w", err)
 	}
 
-	// If empty, don't step on existing data. The write replaces the stored object, so an empty object would erase it.
+	// If empty, don't step on existing data. An empty object is treated like null so that it cannot erase the stored metadata.
 	if m, ok := reqLocalMeta.(map[string]any); reqLocalMeta == nil || (ok && len(m) == 0) {
 		return nil, nil
 	}

@@ -533,7 +533,7 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 	rollbacksSet, err = json.Marshal(data.extra.availableRollbacks != nil)
 	Err = errors.Join(Err, err)
 	rollbacks = data.extra.availableRollbacks
-	// No caller passes a JSON null for the fields below, so null in the script means "not set".
+	// For the fields below, a nil value means "not set" and the script skips it.
 	if data.extra.meta != nil {
 		meta = data.extra.meta
 	}

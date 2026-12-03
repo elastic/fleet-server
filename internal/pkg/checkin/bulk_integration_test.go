@@ -90,8 +90,7 @@ func TestEffectiveConfigReplacesRemovedFields(t *testing.T) {
 func TestLocalMetadataReplacesRemovedFields(t *testing.T) {
 	ctx := testlog.SetLogger(t).WithContext(t.Context())
 
-	// The agent ID is unique, so the index is not cleaned. Cleaning right after the previous test's update can
-	// fail with a version conflict.
+	// The agent ID is unique, so the index is not cleaned afterwards.
 	index := dl.FleetAgents
 	bulker := ftesting.SetupBulk(ctx, t)
 	agentID := uuid.Must(uuid.NewV7()).String()
@@ -142,7 +141,7 @@ func TestLocalMetadataReplacesRemovedFields(t *testing.T) {
 	var agent model.Agent
 	require.NoError(t, json.Unmarshal(data, &agent))
 
-	// The stored copy must equal the request, so the next identical check-in is seen as unchanged.
+	// The stored copy must equal the request exactly, with no leftover keys.
 	assert.JSONEq(t, string(reqMeta), string(agent.LocalMetadata))
 
 	// Fields written by the check-in.
