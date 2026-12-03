@@ -42,11 +42,7 @@ import (
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
 
-const (
-	monitorTestOutput = "default"
-	testPolicyAID     = "policy-a"
-	testPolicyBID     = "policy-b"
-)
+const monitorTestOutput = "default"
 
 var policyDataDefault = &model.PolicyData{
 	Outputs: map[string]map[string]any{
@@ -612,14 +608,98 @@ func TestUpdatePolicy_AppliesOnlyNewerRevisions(t *testing.T) {
 	}
 }
 
-// failingSecretsBulk wraps MockBulk and makes ReadSecrets return an error,
-// letting tests verify that secret resolution is never attempted for stale revisions.
-type failingSecretsBulk struct {
+type readSecretsBulk struct {
 	ftesting.MockBulk
+	readSecrets func() error
 }
 
-func (b *failingSecretsBulk) ReadSecrets(_ context.Context, _ []string) (map[string]string, error) {
-	return nil, fmt.Errorf("ReadSecrets must not be called for stale revisions")
+func (b *readSecretsBulk) ReadSecrets(_ context.Context, _ []string) (map[string]string, error) {
+	err := b.readSecrets()
+	return nil, err
+}
+
+func TestMonitor_StaleRevisionParseErrorIsIgnored(t *testing.T) {
+	older := newTestPolicy(1)
+	older.Data.SecretReferences = []model.SecretReferencesItems{{ID: "old-secret"}}
+	newer := older
+	newer.RevisionIdx = 2
+	newer.Data = policyDataDefault
+
+	var pm *monitorT
+	secretErr := errors.New("secret not found")
+	bulker := &readSecretsBulk{
+		readSecrets: func() error {
+			// A newer revision arrives while secret resolution is in flight.
+			pm.updatePolicy(t.Context(), &ParsedPolicy{Policy: newer})
+			return secretErr
+		},
+	}
+	pm = &monitorT{
+		bulker:   bulker,
+		policies: map[string]policyT{},
+		pendingQ: makeHead(),
+	}
+
+	err := pm.processPolicies(t.Context(), []model.Policy{older})
+	require.NoError(t, err, "parse error for a stale policy revision must be ignored")
+	assert.Equal(t, newer.RevisionIdx, pm.policies[older.PolicyID].pp.Policy.RevisionIdx, "cached revision must remain at the newer revision")
+}
+
+func TestMonitor_CurrentRevisionParseErrorIsReturned(t *testing.T) {
+	errSecretNotFound := errors.New("secret not found")
+	bulker := &readSecretsBulk{
+		readSecrets: func() error {
+			return errSecretNotFound
+		},
+	}
+
+	tests := []struct {
+		name             string
+		cachedRevision   int64
+		incomingRevision int64
+		wantRevision     int64
+	}{
+		{
+			name:             "parse error is returned for an uncached policy",
+			cachedRevision:   0,
+			incomingRevision: 1,
+		},
+		{
+			name:             "parse error is returned for a newer revision of a cached policy",
+			cachedRevision:   1,
+			incomingRevision: 2,
+			wantRevision:     1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			incoming := newTestPolicy(tt.incomingRevision)
+			incoming.Data.SecretReferences = []model.SecretReferencesItems{{ID: "secret-id"}}
+
+			policies := map[string]policyT{}
+			if tt.cachedRevision > 0 {
+				cached := incoming
+				cached.RevisionIdx = tt.cachedRevision
+				cached.Data = policyDataDefault
+				policies[incoming.PolicyID] = policyT{
+					pp:   ParsedPolicy{Policy: cached},
+					head: makeHead(),
+				}
+			}
+
+			pm := &monitorT{
+				bulker:   bulker,
+				policies: policies,
+				pendingQ: makeHead(),
+			}
+
+			err := pm.processPolicies(t.Context(), []model.Policy{incoming})
+			require.ErrorIs(t, err, errSecretNotFound, "parse error for a current policy revision must be returned")
+			gotRevision := pm.policies[incoming.PolicyID].pp.Policy.RevisionIdx
+			assert.Equal(t, tt.wantRevision, gotRevision, "cached revision must remain unchanged")
+		})
+	}
 }
 
 // TestMonitor_StaleRevisionSkipsSecretResolution verifies that processPolicies
@@ -642,7 +722,12 @@ func TestMonitor_StaleRevisionSkipsSecretResolution(t *testing.T) {
 		},
 	}
 
-	bulker := &failingSecretsBulk{}
+	bulker := &readSecretsBulk{
+		readSecrets: func() error {
+			assert.Fail(t, "ReadSecrets must not be called for stale revisions")
+			return nil
+		},
+	}
 	pm := &monitorT{
 		log:    zerolog.Ctx(ctx).With().Logger(),
 		bulker: bulker,
@@ -692,14 +777,14 @@ func TestMonitor_ProcessHitsSharesStrings(t *testing.T) {
 		policies: map[string]policyT{},
 		pendingQ: makeHead(),
 	}
-	require.NoError(t, pm.processHits(ctx, []es.HitT{hit(testPolicyAID), hit(testPolicyBID)}))
+	require.NoError(t, pm.processHits(ctx, []es.HitT{hit("policy-a"), hit("policy-b")}))
 
 	queryOf := func(policyID string) string {
 		q, ok := pm.policies[policyID].pp.Policy.Data.Inputs[0]["query"].(string)
 		require.True(t, ok)
 		return q
 	}
-	a, b := queryOf(testPolicyAID), queryOf(testPolicyBID)
+	a, b := queryOf("policy-a"), queryOf("policy-b")
 	assert.Equal(t, query, a)
 	assert.Equal(t, query, b)
 	assert.Same(t, unsafe.StringData(a), unsafe.StringData(b), "policies from one set of hits share the query")
@@ -1031,19 +1116,12 @@ func (s *policyStore) clear() {
 }
 
 func TestMonitor_LoadPolicies(t *testing.T) {
-	const (
-		failedPolicyID       = "failed-policy"
-		invalidPolicyID      = "invalid-policy"
-		missingIndexPolicyID = "missing-index-policy"
-		unknownPolicyID      = "policy-not-in-store"
-	)
 	store := &policyStore{
 		policies: map[string]error{
-			testPolicyAID:        nil,
-			testPolicyBID:        nil,
-			failedPolicyID:       errSearchFailed,
-			invalidPolicyID:      errInvalidPolicy,
-			missingIndexPolicyID: es.ErrIndexNotFound,
+			"policy-a":       nil,
+			"policy-b":       nil,
+			"failed-policy":  errSearchFailed,
+			"invalid-policy": errInvalidPolicy,
 		},
 	}
 
@@ -1065,82 +1143,78 @@ func TestMonitor_LoadPolicies(t *testing.T) {
 	}{
 		{
 			name:         "new policies are loaded",
-			newPolicies:  []string{testPolicyAID, testPolicyBID},
-			wantPolicies: []string{testPolicyAID, testPolicyBID},
+			newPolicies:  []string{"policy-a", "policy-b"},
+			wantPolicies: []string{"policy-a", "policy-b"},
 		},
 		{
 			name:         "a policy that is not in the store is not loaded",
-			newPolicies:  []string{testPolicyAID, unknownPolicyID},
-			wantPolicies: []string{testPolicyAID},
+			newPolicies:  []string{"policy-a", "policy-not-in-store"},
+			wantPolicies: []string{"policy-a"},
 		},
 		{
 			name:        "no policy is loaded when none is in the store",
-			newPolicies: []string{unknownPolicyID},
-		},
-		{
-			name:        "a missing index does not return an error",
-			newPolicies: []string{missingIndexPolicyID},
+			newPolicies: []string{"policy-not-in-store"},
 		},
 		{
 			name:         "valid policies are loaded when other policies fail",
-			newPolicies:  []string{testPolicyAID, failedPolicyID},
-			wantPolicies: []string{testPolicyAID},
+			newPolicies:  []string{"policy-a", "failed-policy"},
+			wantPolicies: []string{"policy-a"},
 			wantErr:      errSearchFailed,
 		},
 		{
 			name:         "valid policies are loaded when another policy cannot be parsed",
-			newPolicies:  []string{testPolicyAID, invalidPolicyID, testPolicyBID},
-			wantPolicies: []string{testPolicyAID, testPolicyBID},
+			newPolicies:  []string{"policy-a", "invalid-policy", "policy-b"},
+			wantPolicies: []string{"policy-a", "policy-b"},
 			wantErr:      ErrDefaultOutputNotFound,
 		},
 		{
 			name:            "a cached policy is not searched again",
-			cachedPolicies:  []string{testPolicyAID},
-			newPolicies:     []string{testPolicyAID, testPolicyBID},
-			wantSearchedIDs: []string{testPolicyBID},
-			wantPolicies:    []string{testPolicyAID, testPolicyBID},
+			cachedPolicies:  []string{"policy-a"},
+			newPolicies:     []string{"policy-a", "policy-b"},
+			wantSearchedIDs: []string{"policy-b"},
+			wantPolicies:    []string{"policy-a", "policy-b"},
 		},
 		{
 			name:            "an old policy is not loaded without a new subscription",
-			oldPolicies:     []string{testPolicyBID},
-			newPolicies:     []string{testPolicyAID},
-			wantSearchedIDs: []string{testPolicyAID},
-			wantPolicies:    []string{testPolicyAID},
+			oldPolicies:     []string{"policy-b"},
+			newPolicies:     []string{"policy-a"},
+			wantSearchedIDs: []string{"policy-a"},
+			wantPolicies:    []string{"policy-a"},
 		},
 		{
 			name:            "an old policy is loaded after a new subscription",
-			oldPolicies:     []string{testPolicyBID},
-			newPolicies:     []string{testPolicyBID},
-			wantSearchedIDs: []string{testPolicyBID},
-			wantPolicies:    []string{testPolicyBID},
+			oldPolicies:     []string{"policy-b"},
+			newPolicies:     []string{"policy-b"},
+			wantSearchedIDs: []string{"policy-b"},
+			wantPolicies:    []string{"policy-b"},
 		},
 		{
 			name:         "policies are searched in batches of the batch size",
-			newPolicies:  []string{testPolicyAID, testPolicyBID},
+			newPolicies:  []string{"policy-a", "policy-b"},
 			batchSize:    1,
-			wantPolicies: []string{testPolicyAID, testPolicyBID},
+			wantPolicies: []string{"policy-a", "policy-b"},
 		},
 		{
 			name:         "valid policies are loaded when another batch fails",
-			newPolicies:  []string{testPolicyAID, failedPolicyID},
+			newPolicies:  []string{"policy-a", "failed-policy"},
 			batchSize:    1,
-			wantPolicies: []string{testPolicyAID},
+			wantPolicies: []string{"policy-a"},
 			wantErr:      errSearchFailed,
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			policies := make(map[string]policyT)
-			for _, policyID := range tc.cachedPolicies {
+			for _, policyID := range tt.cachedPolicies {
 				policies[policyID] = policyT{pp: ParsedPolicy{Policy: model.Policy{PolicyID: policyID, RevisionIdx: 1}}}
 			}
 			// Policies of earlier subscriptions are in the monitor without data and they are not queued.
-			for _, policyID := range tc.oldPolicies {
+			for _, policyID := range tt.oldPolicies {
 				policies[policyID] = policyT{head: makeHead()}
 			}
 			// Subscribe adds an empty entry and queues the policy for the next load.
 			loadQ := make(map[string]struct{})
-			for _, policyID := range tc.newPolicies {
+			for _, policyID := range tt.newPolicies {
 				if _, ok := policies[policyID]; !ok {
 					policies[policyID] = policyT{head: makeHead()}
 				}
@@ -1148,8 +1222,8 @@ func TestMonitor_LoadPolicies(t *testing.T) {
 			}
 
 			batchSize := defaultPolicySearchBatchSize
-			if tc.batchSize > 0 {
-				batchSize = tc.batchSize
+			if tt.batchSize > 0 {
+				batchSize = tt.batchSize
 			}
 
 			pm := &monitorT{
@@ -1163,24 +1237,24 @@ func TestMonitor_LoadPolicies(t *testing.T) {
 
 			t.Cleanup(store.clear)
 			err := pm.loadPolicies(t.Context())
-			if tc.wantErr == nil {
-				require.NoError(t, err)
+			if tt.wantErr == nil {
+				require.NoError(t, err, "loadPolicies returned unexpected error")
 			} else {
-				require.ErrorIs(t, err, tc.wantErr)
+				require.ErrorIs(t, err, tt.wantErr, "loadPolicies must return error %v", tt.wantErr)
 			}
 
 			// Only the expected policies are searched.
 			searchedIDs := slices.Concat(store.searchedIDs...)
-			if len(tc.wantSearchedIDs) > 0 {
-				assert.ElementsMatch(t, tc.wantSearchedIDs, searchedIDs)
+			if len(tt.wantSearchedIDs) > 0 {
+				assert.ElementsMatch(t, tt.wantSearchedIDs, searchedIDs, "unexpected policy IDs searched")
 			}
 
 			// The expected policies are loaded.
-			assert.ElementsMatch(t, tc.wantPolicies, pm.loadedPolicyIDs())
+			assert.ElementsMatch(t, tt.wantPolicies, pm.loadedPolicyIDs(), "unexpected policy IDs loaded")
 
 			// The searches are split in batches of the batch size.
 			wantBatches := (len(searchedIDs) + batchSize - 1) / batchSize
-			assert.Len(t, store.searchedIDs, wantBatches)
+			assert.Len(t, store.searchedIDs, wantBatches, "unexpected number of search batches")
 		})
 	}
 }

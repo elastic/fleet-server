@@ -29,6 +29,7 @@ const (
 
 var (
 	QueryAction          = prepareFindAction()
+	QueryActionForAgent  = prepareFindActionForAgent()
 	QueryAllAgentActions = prepareFindAllAgentsActions()
 	QueryAgentActions    = prepareFindAgentActions()
 
@@ -48,6 +49,17 @@ func prepareFindAction() *dsl.Tmpl {
 	root := dsl.NewRoot()
 	filter := root.Query().Bool().Filter()
 	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
+	root.Source().Excludes(FieldAgents)
+	tmpl.MustResolve(root)
+	return tmpl
+}
+
+func prepareFindActionForAgent() *dsl.Tmpl {
+	tmpl := dsl.NewTmpl()
+	root := dsl.NewRoot()
+	filter := root.Query().Bool().Filter()
+	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
+	filter.Terms(FieldAgents, tmpl.Bind(FieldAgents), nil)
 	root.Source().Excludes(FieldAgents)
 	tmpl.MustResolve(root)
 	return tmpl
@@ -109,6 +121,17 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 	}, nil)
 }
 
+// FindActionForAgent finds the action with the given action ID that is addressed to the agent. An
+// action ID can be shared by several action documents, e.g. the batches of a bulk upgrade, each
+// listing different agents.
+func FindActionForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID string, opts ...Option) ([]model.Action, error) {
+	o := newOption(FleetActions, opts...)
+	return findActions(ctx, bulker, QueryActionForAgent, o.indexName, map[string]any{
+		FieldActionID: id,
+		FieldAgents:   []string{agentID},
+	}, nil)
+}
+
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
 	const index = FleetActions
 	params := map[string]any{
@@ -136,8 +159,8 @@ func DeleteExpiredForIndex(ctx context.Context, index string, bulker bulk.Bulk, 
 		return 0, err
 	}
 
-	res, err := bulker.Client().API.DeleteByQuery([]string{index}, bytes.NewReader(query),
-		bulker.Client().API.DeleteByQuery.WithContext(ctx))
+	res, err := bulker.Client().DeleteByQuery([]string{index}, bytes.NewReader(query),
+		bulker.Client().DeleteByQuery.WithContext(ctx))
 
 	if err != nil {
 		return 0, err

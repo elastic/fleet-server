@@ -460,12 +460,6 @@ func (m *monitorT) fetchAndProcess(ctx context.Context, policyIDs []string) erro
 			m.log.Debug().Msg("no policy to monitor")
 			return nil
 		}
-		if errors.Is(err, es.ErrIndexNotFound) {
-			m.log.Debug().
-				Str("index", m.policiesIndex).
-				Msg(es.ErrIndexNotFound.Error())
-			return nil
-		}
 		return err
 	}
 	processErr := m.processPolicies(ctx, policies)
@@ -495,6 +489,14 @@ func (m *monitorT) processPolicies(ctx context.Context, policies []model.Policy)
 		}
 		pp, err := NewParsedPolicy(ctx, m.bulker, policy)
 		if err != nil {
+			if m.isStaleRevision(policy.PolicyID, policy.RevisionIdx) {
+				m.log.Warn().
+					Err(err).
+					Str(ecs.PolicyID, policy.PolicyID).
+					Int64(ecs.RevisionIdx, policy.RevisionIdx).
+					Msg("ignoring parse error for stale policy revision")
+				continue
+			}
 			errs = append(errs, fmt.Errorf("policy %s: %w", policy.PolicyID, err))
 			continue
 		}

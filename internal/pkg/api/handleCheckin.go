@@ -481,7 +481,8 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 
 	// Handle upgrade details for agents using the new 8.11 upgrade details field of the checkin.
 	// Older agents will communicate any issues with upgrades via the Ack endpoint.
-	if err := ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver); err != nil {
+	ver, err = ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver)
+	if err != nil {
 		return fmt.Errorf("failed to update upgrade_details: %w", err)
 	}
 
@@ -702,14 +703,20 @@ func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, ag
 // When the checkin upgrade_details is non-nil, the details are validated: action_id is checked and
 // upgrade_details.metadata is validated based on upgrade_details.state, then the agent doc is updated.
 // ver is the agent's new version string if it differs from the stored version, or empty if unchanged.
-func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) error {
+//
+// It returns the version to save for the agent: ver, or empty when the upgrade result could not be
+// recorded and the version change is the only sign that the upgrade completed. Keeping the stored
+// version lets the next check-in see the change again and retry.
+func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) (string, error) {
 	if details == nil {
-		err := ct.markUpgradeComplete(ctx, agent, ver)
-		if err != nil {
-			return err
-		}
-		return nil
+		return ct.markUpgradeComplete(ctx, agent, ver)
 	}
+	return ver, ct.storeUpgradeDetails(ctx, agent, details)
+}
+
+// storeUpgradeDetails validates the check-in upgrade_details, records the upgrade result when the
+// upgrade ended, and stores the details on the agent document.
+func (ct *CheckinT) storeUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails) error {
 	// update docs with in progress details
 	vSpan, vCtx := apm.StartSpan(ctx, "Check update action", "validate")
 
@@ -742,6 +749,10 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 
 	// validate metadata with state
 	vSpan, _ = apm.StartSpan(ctx, "validateUpgradeMetadata", "validate")
+	var (
+		terminal bool           // the upgrade ended in a failure (UPG_FAILED) or was rolled back (UPG_ROLLBACK)
+		outcome  upgradeOutcome // how it ended, recorded on the action result when terminal
+	)
 	switch details.State {
 	case UpgradeDetailsStateUPGDOWNLOADING:
 		if details.Metadata == nil {
@@ -771,11 +782,33 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 			vSpan.End()
 			return fmt.Errorf("%w: %s metadata contains empty error_msg attribute", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED)
 		}
+		// A download failure that can still be retried is not an outcome yet: the agent is retrying
+		// the download. Store it as such, so the stored upgrade shows as progressed, and let a later
+		// check-in record the final failure.
+		if !upgradeFailureIsFinal(details.Metadata, time.Now()) {
+			retrying, err := details.Metadata.AsUpgradeMetadataDownloading()
+			if err == nil {
+				retrying.RetryErrorMsg = &meta.ErrorMsg
+				err = details.Metadata.FromUpgradeMetadataDownloading(retrying)
+			}
+			if err != nil {
+				vSpan.End()
+				return fmt.Errorf("%w %s: unable to repack metadata: %w", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED, err)
+			}
+			details.State = UpgradeDetailsStateUPGDOWNLOADING
+			break
+		}
 		// Repack metadata in failed case as the agent may send UPG_DOWNLOADING attributes.
 		if err = details.Metadata.FromUpgradeMetadataFailed(meta); err != nil {
 			vSpan.End()
 			return fmt.Errorf("%w %s: unable to repack metadata: %w", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED, err)
 		}
+		terminal = true
+		outcome = upgradeOutcome{errMsg: meta.ErrorMsg}
+	case UpgradeDetailsStateUPGROLLBACK:
+		// UPG_ROLLBACK carries no error_msg; the reason is in the metadata (e.g. "watch failed").
+		terminal = true
+		outcome = upgradeOutcome{errMsg: rollbackError(details.Metadata), rollback: true}
 	case UpgradeDetailsStateUPGSCHEDULED:
 		if details.Metadata == nil {
 			vSpan.End()
@@ -798,6 +831,24 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	doc := bulk.UpdateFields{
 		dl.FieldUpgradeDetails: details,
 	}
+	var resultErr error
+	if terminal {
+		// upgrade_started_at is cleared only once the result exists, so a stored terminal state
+		// whose upgrade_started_at is still set has no result yet. The agent keeps reporting the
+		// terminal state on later check-ins, which must not create the result again once settled.
+		// A set upgrade_started_at can also belong to a later upgrade that was scheduled while the
+		// agent still reports this one: creating the (existing) result again is harmless, and the
+		// timestamp is kept.
+		settled := agent.UpgradeDetails != nil && agent.UpgradeDetails.ActionID == details.ActionId &&
+			agent.UpgradeDetails.State == string(details.State) && agent.UpgradeStartedAt == ""
+		var action *model.Action
+		if details.ActionId != "" && !settled {
+			action, resultErr = ct.createUpgradeResult(ctx, agent, details.ActionId, outcome)
+		}
+		if resultErr == nil && upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
+			doc[dl.FieldUpgradeStartedAt] = nil
+		}
+	}
 	if agent.UpgradeAttempts != nil && details.State == UpgradeDetailsStateUPGWATCHING {
 		doc[dl.FieldUpgradeAttempts] = nil
 	}
@@ -806,13 +857,21 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	if err != nil {
 		return err
 	}
+	// The terminal details are stored even if the result could not be created, so that a later
+	// check-in without upgrade_details cannot mistake the upgrade for a successful one. A failed
+	// result does not fail the check-in (the agent must still report its health and receive
+	// actions): it is logged, and retried by the next check-in that reports the terminal state or
+	// omits upgrade_details, as upgrade_started_at is still set.
+	if resultErr != nil {
+		zerolog.Ctx(ctx).Error().Err(resultErr).Str(ecs.ActionID, details.ActionId).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
+	}
 	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 }
 
-func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) error {
+func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) (string, error) {
 	// NOP: no upgrade in progress and no stored upgrade state to clear.
 	if agent.UpgradeDetails == nil && agent.UpgradeStartedAt == "" {
-		return nil
+		return ver, nil
 	}
 	// NOP: upgrade was dispatched (upgrade_started_at is set) but the agent has not yet changed
 	// version and has sent no upgrade_details — it has not yet received or completed the upgrade
@@ -830,7 +889,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 			t, err = time.Parse(time.RFC3339Nano, agent.UpgradeStartedAt)
 		}
 		if err != nil || time.Since(t) < ct.stalenessThreshold() {
-			return nil
+			return ver, nil
 		}
 		// Stale: clear upgrade_started_at without setting upgraded_at (outcome unknown).
 		span, ctx := apm.StartSpan(ctx, "Clear stale upgrade", "update")
@@ -842,25 +901,46 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		}
 		body, err := doc.Marshal()
 		if err != nil {
-			return err
+			return ver, err
 		}
-		return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
 	defer span.End()
+	// A stored upgrade_details.action_id means the ack was (or will be) a no-op, so the result is
+	// recorded here once the outcome of the stored upgrade is known.
+	var action *model.Action
+	if ud := agent.UpgradeDetails; ud != nil && ud.ActionID != "" {
+		if outcome, ok := noDetailsOutcome(agent, ver); ok {
+			var err error
+			action, err = ct.createUpgradeResult(ctx, agent, ud.ActionID, outcome)
+			if err != nil {
+				// Do not fail the check-in (the agent must still report its health and receive
+				// actions), and keep the stored upgrade_details so the next check-in tries again.
+				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, ud.ActionID).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
+				if versionIsOnlyEvidence(ud, ver) {
+					// Do not save the new version: the next check-in must still see the change.
+					return "", nil
+				}
+				return ver, nil
+			}
+		}
+	}
 	// Checkin had no upgrade_details but agent either had stored details (normal upgrade path) or
 	// changed version without intermediate details (fast upgrade race). Treat as successful upgrade.
-	doc := bulk.UpdateFields{
-		dl.FieldUpgradeDetails:   nil,
-		dl.FieldUpgradeStartedAt: nil,
-		dl.FieldUpgradedAt:       time.Now().UTC().Format(time.RFC3339),
+	doc := bulk.UpdateFields{dl.FieldUpgradeDetails: nil}
+	// A later upgrade scheduled while the agent still reported the completed one owns
+	// upgrade_started_at, and must keep showing as updating.
+	if upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
+		doc[dl.FieldUpgradeStartedAt] = nil
+		doc[dl.FieldUpgradedAt] = time.Now().UTC().Format(time.RFC3339)
 	}
 	body, err := doc.Marshal()
 	if err != nil {
-		return err
+		return ver, err
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated

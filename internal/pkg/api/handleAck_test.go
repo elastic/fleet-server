@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // test cases have some duplication
 package api
 
 import (
@@ -1032,7 +1031,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		context.Background(), []string{"toRetire1"}).
 		Return([]string{"toRetire1"}, nil)
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 			Hits: []es.HitT{{
@@ -1094,7 +1093,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 
 	remoteBulker := ftesting.NewMockBulk()
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 			Hits: []es.HitT{}}, nil).Once()
@@ -1247,6 +1246,59 @@ func TestAckHandleUpgrade(t *testing.T) {
 	}
 }
 
+func TestAckHandleActionResultUpgrade(t *testing.T) {
+	const (
+		actionID = "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+		agentID  = "ab12dcd8-bde0-4045-92dc-c4b27668d735"
+	)
+	action := model.Action{Id: "doc", ActionID: actionID, Type: TypeUpgrade}
+	noRefresh := mock.MatchedBy(func(opts []bulk.Opt) bool { return len(opts) == 0 })
+
+	tests := []struct {
+		name       string
+		stored     *model.UpgradeDetails // the agent's stored upgrade_details
+		ackError   string
+		wantResult bool // the ack creates the result and updates the agent; otherwise it writes nothing
+	}{
+		{name: "stored upgrade_details match, no writes", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_WATCHING"}},
+		{name: "stored upgrade_details never progressed (scheduled)", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_SCHEDULED"}, wantResult: true},
+		{name: "stored upgrade_details never progressed (requested)", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_REQUESTED"}, wantResult: true},
+		{name: "no stored upgrade_details", wantResult: true},
+		{name: "stored upgrade_details for another action", stored: &model.UpgradeDetails{ActionID: "other-action", State: "UPG_WATCHING"}, wantResult: true},
+		{name: "stored upgrade_details match but the ack carries an error", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_WATCHING"}, ackError: "upgrade failed", wantResult: true},
+	}
+
+	cfg := &config.Server{Limits: config.ServerLimits{}}
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: "agent", Version: "8.0.0"}, UpgradeDetails: tc.stored}
+			event := map[string]any{"action_id": actionID, "agent_id": "agent"}
+			if tc.ackError != "" {
+				event["error"] = tc.ackError
+			}
+			rawEvent, err := json.Marshal(event)
+			require.NoError(t, err)
+
+			bulker := ftesting.NewMockBulk() // without expectations, any call fails the test
+			if tc.wantResult {
+				resultMatches := mock.MatchedBy(func(p []byte) bool {
+					var r model.ActionResult
+					return json.Unmarshal(p, &r) == nil && r.Error == tc.ackError
+				})
+				bulker.On("Create", mock.Anything, dl.FleetActionsResults, actionID+":"+agentID, resultMatches, noRefresh).Return("", nil).Once()
+				bulker.On("Update", mock.Anything, dl.FleetAgents, agentID, mock.Anything, mock.Anything).Return(nil).Once()
+			}
+
+			ack := NewAckT(cfg, bulker, c)
+			err = ack.handleActionResult(context.Background(), testlog.SetLogger(t), agent, action, AckRequest_Events_Item{rawEvent})
+			require.NoError(t, err)
+			bulker.AssertExpectations(t)
+		})
+	}
+}
+
 func TestValidateAckRequest(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1277,7 +1329,7 @@ func TestValidateAckRequest(t *testing.T) {
 			if tc.expErr == nil {
 				assert.NoError(t, err)
 			} else {
-				// Asserting error messages prior to ErrorAs becuase ErrorAs modifies
+				// Asserting error messages prior to ErrorAs because ErrorAs modifies
 				// the target error. If we assert error messages after calling ErrorAs
 				// we will end up with false positives.
 				assert.Equal(t, tc.expErr.Error(), err.Error())
