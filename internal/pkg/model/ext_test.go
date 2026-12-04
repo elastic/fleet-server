@@ -5,6 +5,8 @@
 package model
 
 import (
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -257,6 +259,122 @@ func TestPolicyDataFeatureEnabled(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.policyData.FeatureEnabled(FeatureIncludeTagsInEvents))
+		})
+	}
+}
+
+func TestActionRollout(t *testing.T) {
+	agents := []string{"agent-0", "agent-1", "agent-2", "agent-3"}
+	tests := []struct {
+		name          string
+		agents        []string
+		startTime     string
+		rollout       int64
+		position      int
+		wantStartTime string
+		wantErr       error
+	}{{
+		name:     "an action without start time stays without start time",
+		agents:   agents,
+		position: 2,
+	}, {
+		name:          "the first agent of an action without rollout starts at the start time",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		wantStartTime: "2022-01-02T12:00:00Z",
+	}, {
+		name:          "a later agent of an action without rollout starts at the start time",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		position:      2,
+		wantStartTime: "2022-01-02T12:00:00Z",
+	}, {
+		name:          "the last agent of an action without rollout starts at the start time",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		position:      3,
+		wantStartTime: "2022-01-02T12:00:00Z",
+	}, {
+		name:          "the first agent of a rollout starts at the start time",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		rollout:       600,
+		wantStartTime: "2022-01-02T12:00:00Z",
+	}, {
+		name:          "a later agent of a rollout starts at its share of the rollout",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		rollout:       600,
+		position:      2,
+		wantStartTime: "2022-01-02T12:05:00Z",
+	}, {
+		name:          "the last agent of a rollout starts before the end of the rollout",
+		agents:        agents,
+		startTime:     "2022-01-02T12:00:00Z",
+		rollout:       600,
+		position:      3,
+		wantStartTime: "2022-01-02T12:07:30Z",
+	}, {
+		name:      "an action with an invalid start time is an error",
+		agents:    agents,
+		startTime: "not a time",
+		rollout:   600,
+		position:  2,
+		wantErr:   errInvalidStartTime,
+	}, {
+		name:      "an action with no agents is an error",
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  0,
+		wantErr:   errAgentIndexOutOfRange,
+	}, {
+		name:      "a negative position is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  -1,
+		wantErr:   errAgentIndexOutOfRange,
+	}, {
+		name:      "a position equal to the agent count is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  len(agents),
+		wantErr:   errAgentIndexOutOfRange,
+	}, {
+		name:      "a position past the agent count is an error",
+		agents:    agents,
+		startTime: "2022-01-02T12:00:00Z",
+		rollout:   600,
+		position:  len(agents) + 1,
+		wantErr:   errAgentIndexOutOfRange,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			action := Action{
+				ActionID:               "action-1",
+				Type:                   "UPGRADE",
+				Agents:                 slices.Clone(tt.agents),
+				StartTime:              tt.startTime,
+				RolloutDurationSeconds: tt.rollout,
+			}
+
+			rollout, rolloutErr := NewActionRollout(action)
+			got, agentErr := rollout.ForAgent(tt.position)
+
+			err := errors.Join(rolloutErr, agentErr)
+			assert.ErrorIs(t, err, tt.wantErr)
+
+			want := action
+			want.Agents = nil
+			want.StartTime = tt.wantStartTime
+			if errors.Is(tt.wantErr, errAgentIndexOutOfRange) {
+				want = Action{}
+			}
+			assert.Equal(t, want, got)
+
+			assert.Equal(t, tt.agents, action.Agents)
+			assert.Equal(t, tt.startTime, action.StartTime)
 		})
 	}
 }
