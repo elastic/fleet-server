@@ -3,9 +3,14 @@
 env:
   DOCKER_COMPOSE_VERSION: "1.25.5"
   TERRAFORM_VERSION: "1.6.4"
+<<<<<<< HEAD
   IMAGE_UBUNTU_X86_64: "platform-ingest-elastic-agent-ubuntu-2204-1776780011"
   IMAGE_UBUNTU_ARM_64: "platform-ingest-elastic-agent-ubuntu-2204-aarch64-1776780011"
   IMAGE_UBUNTU_X86_64_FIPS: "platform-ingest-fleet-server-ubuntu-2204-fips"
+=======
+  IMAGE_UBUNTU_X86_64: "platform-ingest-elastic-agent-ubuntu-2204-1796086887"
+  IMAGE_UBUNTU_ARM_64: "platform-ingest-elastic-agent-ubuntu-2204-aarch64-1796086887"
+>>>>>>> 18fd72d (ci: bump platform-ingest elastic-agent VM images (#8412))
 
 # This section is used to define the plugins that will be used in the pipeline.
 # See https://buildkite.com/docs/pipelines/integrations/plugins/using#using-yaml-anchors-with-plugins
