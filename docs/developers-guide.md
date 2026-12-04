@@ -108,6 +108,8 @@ You can also bring the Elasticsearch, Kibana, Elasticsearch-remote and APM-serve
 mage test:e2eUp
 ```
 
+Default username and password for Elasticsearch and Kibana is elastic:changeme.
+
 Before running Fleet Server, run `export ELASTICSEARCH_HOSTS=http://localhost:9200` in your shell: the primary Elasticsearch instance in this stack does not use TLS. Generate a Fleet Server service token in Kibana and export its value as `ELASTICSEARCH_SERVICE_TOKEN`. Configure the remaining values as described in [fleet-server configuration](#fleet-server-configuration); `mage test:e2eUp` does not configure the local Fleet Server process.
 
 Build and run fleet-server with the following command:
@@ -116,7 +118,7 @@ Build and run fleet-server with the following command:
 mage build:local && ./bin/fleet-server -c fleet-server.yml
 ```
 
-and to bring the stack down use
+and to bring the stack down use. Note: this step also cleans up old service tokens stored locally. Deleting the containers any other way may leave them behind stale
 
 ```bash
 mage test:e2eDown
