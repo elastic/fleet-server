@@ -3,15 +3,7 @@ ctx._source.updated_at = params.Now;
 ctx._source.last_checkin_status = params.Status;
 ctx._source.last_checkin_message = params.Message;
 ctx._source.unhealthy_reason = params.UnhealthyReason;
-ctx._source.sequence_num = params.OpAMPSequenceNum;
-if (params.PolicyID != "") {
-  ctx._source.agent_policy_id = params.PolicyID;
-  ctx._source.policy_revision_idx = params.RevisionIDX;
-}
 if (params.Ver != "") {
-  if (ctx._source.agent == null) {
-    ctx._source.agent = new HashMap();
-  }
   ctx._source.agent.version = params.Ver;
 }
 if (params.Meta != null) {
@@ -20,22 +12,6 @@ if (params.Meta != null) {
 if (params.Components != null) {
   ctx._source.components = params.Components;
 }
-// Replace health instead of merging, so that fields absent from the new object (for example healthy: false omitted as a zero value) do not keep stale values.
-if (params.OpAMPHealth != null) {
-  ctx._source.health = params.OpAMPHealth;
-}
-if (params.OpAMPCapabilities != null) {
-  ctx._source.capabilities = params.OpAMPCapabilities;
-}
-if (params.OpAMPEffectiveConfig != null) {
-  ctx._source.effective_config = params.OpAMPEffectiveConfig;
-}
 if (params.SeqNoSet) {
-  ctx._source.action_seq_no = params.SeqNo;
-}
-if (params.RollbacksSet) {
-  if (ctx._source.upgrade == null) {
-    ctx._source.upgrade = new HashMap();
-  }
-  ctx._source.upgrade.rollbacks = params.Rollbacks;
+    ctx._source.action_seq_no = params.SeqNo;
 }

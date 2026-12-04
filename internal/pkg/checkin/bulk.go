@@ -29,12 +29,9 @@ const defaultFlushInterval = 10 * time.Second
 //go:embed deleteAuditFieldsOnCheckin.painless
 var deleteAuditAttributesScript string
 
-<<<<<<< HEAD
-=======
 //go:embed checkinReplaceObjects.painless
 var checkinReplaceObjectsScript string
 
->>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
 type optionsT struct {
 	flushInterval time.Duration
 }
@@ -223,19 +220,15 @@ func (bc *Bulk) flush(ctx context.Context) error {
 			}
 			body, err = json.Marshal(&action)
 			if err != nil {
-<<<<<<< HEAD
 				return fmt.Errorf("could not marshall script action: %w", err)
-=======
-				return fmt.Errorf("could not marshal script action: %w", err)
 			}
-		} else if pendingData.extra.effectiveConfig != nil || pendingData.extra.meta != nil {
-			// effective_config and local_metadata are nested JSON objects. ES's {"doc": ...} partial
-			// update recursively merges objects, so keys removed by the agent (e.g. deleted pipelines,
-			// or a metadata key unknown to a downgraded agent) would persist. A script avoids this by
-			// assigning directly to ctx._source, fully replacing the field.
+		} else if pendingData.extra.meta != nil {
+			// local_metadata is a nested JSON object. ES's {"doc": ...} partial update recursively merges
+			// objects, so keys removed by the agent (e.g. a metadata key unknown to a downgraded agent) would
+			// persist. A script avoids this by assigning directly to ctx._source, fully replacing the field.
 			params, err := encodeParams(nowTimestamp, pendingData)
 			if err != nil {
-				return fmt.Errorf("unable to parse checkin details as params: %w", err)
+				return err
 			}
 			action := &estypes.UpdateAction{
 				Script: &estypes.Script{
@@ -247,8 +240,7 @@ func (bc *Bulk) flush(ctx context.Context) error {
 			}
 			body, err = json.Marshal(&action)
 			if err != nil {
-				return fmt.Errorf("could not marshal script action: %w", err)
->>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
+				return fmt.Errorf("could not marshall script action: %w", err)
 			}
 		} else {
 			fields := bulk.UpdateFields{
@@ -310,7 +302,6 @@ func (bc *Bulk) flush(ctx context.Context) error {
 
 func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error) {
 	var (
-<<<<<<< HEAD
 		tsNow      json.RawMessage
 		ts         json.RawMessage
 		status     json.RawMessage
@@ -322,34 +313,6 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 		isSet      json.RawMessage
 		seqNo      json.RawMessage
 		err        error
-=======
-		tsNow   json.RawMessage
-		ts      json.RawMessage
-		status  json.RawMessage
-		message json.RawMessage
-		reason  json.RawMessage
-
-		// optional attributes below
-		policyID    json.RawMessage
-		revisionIDX json.RawMessage
-		ver         json.RawMessage
-		meta        json.RawMessage
-		components  json.RawMessage
-		isSet       json.RawMessage
-		seqNo       json.RawMessage
-
-		// upgrade.rollbacks attributes
-		rollbacksSet json.RawMessage
-		rollbacks    json.RawMessage
-
-		// OpAMP-specific attributes
-		opampSequenceNum     json.RawMessage
-		opampHealth          json.RawMessage
-		opampCapabilities    json.RawMessage
-		opampEffectiveConfig json.RawMessage
-
-		err error
->>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
 	)
 	tsNow, err = json.Marshal(now)
 	Err := errors.Join(err)
@@ -367,11 +330,6 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 	Err = errors.Join(Err, err)
 	seqNo, err = json.Marshal(data.extra.seqNo)
 	Err = errors.Join(Err, err)
-	// availableRollbacks can be the JSON null, which must still be written, so the script needs a separate flag.
-	rollbacksSet, err = json.Marshal(data.extra.availableRollbacks != nil)
-	Err = errors.Join(Err, err)
-	rollbacks = data.extra.availableRollbacks
-	// For the fields below, a nil value means "not set" and the script skips it.
 	if data.extra.meta != nil {
 		meta = data.extra.meta
 	}
@@ -382,7 +340,6 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 		return nil, Err
 	}
 	return map[string]json.RawMessage{
-<<<<<<< HEAD
 		"Now":             tsNow,
 		"TS":              ts,
 		"Status":          status,
@@ -393,25 +350,5 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 		"Components":      components,
 		"SeqNoSet":        isSet,
 		"SeqNo":           seqNo,
-=======
-		"Now":                  tsNow,
-		"TS":                   ts,
-		"Status":               status,
-		"Message":              message,
-		"UnhealthyReason":      reason,
-		"PolicyID":             policyID,
-		"RevisionIDX":          revisionIDX,
-		"Ver":                  ver,
-		"Meta":                 meta,
-		"Components":           components,
-		"SeqNoSet":             isSet,
-		"SeqNo":                seqNo,
-		"RollbacksSet":         rollbacksSet,
-		"Rollbacks":            rollbacks,
-		"OpAMPSequenceNum":     opampSequenceNum,
-		"OpAMPHealth":          opampHealth,
-		"OpAMPCapabilities":    opampCapabilities,
-		"OpAMPEffectiveConfig": opampEffectiveConfig,
->>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
 	}, nil
 }
