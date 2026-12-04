@@ -29,6 +29,9 @@ const defaultFlushInterval = 10 * time.Second
 //go:embed deleteAuditFieldsOnCheckin.painless
 var deleteAuditAttributesScript string
 
+//go:embed checkinReplaceObjects.painless
+var checkinReplaceObjectsScript string
+
 type optionsT struct {
 	flushInterval time.Duration
 }
@@ -211,6 +214,26 @@ func (bc *Bulk) flush(ctx context.Context) error {
 				Script: &estypes.Script{
 					Lang:    &scriptlanguage.Painless,
 					Source:  &deleteAuditAttributesScript,
+					Options: map[string]string{},
+					Params:  params,
+				},
+			}
+			body, err = json.Marshal(&action)
+			if err != nil {
+				return fmt.Errorf("could not marshall script action: %w", err)
+			}
+		} else if pendingData.extra.meta != nil {
+			// local_metadata is a nested JSON object. ES's {"doc": ...} partial update recursively merges
+			// objects, so keys removed by the agent (e.g. a metadata key unknown to a downgraded agent) would
+			// persist. A script avoids this by assigning directly to ctx._source, fully replacing the field.
+			params, err := encodeParams(nowTimestamp, pendingData)
+			if err != nil {
+				return err
+			}
+			action := &estypes.UpdateAction{
+				Script: &estypes.Script{
+					Lang:    &scriptlanguage.Painless,
+					Source:  &checkinReplaceObjectsScript,
 					Options: map[string]string{},
 					Params:  params,
 				},

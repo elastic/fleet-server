@@ -55,7 +55,8 @@ func (m *mockPolicyMonitor) Run(ctx context.Context) error {
 
 func (m *mockPolicyMonitor) Subscribe(agentID, policyID string, revIDX int64) (policy.Subscription, error) {
 	args := m.Called(agentID, policyID, revIDX)
-	return args.Get(0).(policy.Subscription), args.Error(1)
+	sub, _ := args.Get(0).(policy.Subscription)
+	return sub, args.Error(1)
 }
 
 func (m *mockPolicyMonitor) Unsubscribe(sub policy.Subscription) error {
@@ -288,7 +289,7 @@ func TestFilterActions(t *testing.T) {
 		}},
 		resp: []model.Action{},
 	}, {
-		name: "No type is filterd",
+		name: "No type is filtered",
 		actions: []model.Action{{
 			ActionID: "1234",
 		}},
@@ -1132,6 +1133,38 @@ func TestParseComponents(t *testing.T) {
 	}
 }
 
+func TestParseMetaKeepsStoredMetaOnEmptyRequest(t *testing.T) {
+	storedMeta := json.RawMessage(`{"elastic":{"agent":{"version":"9.3.0"}}}`)
+	tests := []struct {
+		name    string
+		reqMeta json.RawMessage
+		want    []byte
+	}{{
+		name:    "null",
+		reqMeta: json.RawMessage(`null`),
+		want:    nil,
+	}, {
+		name:    "empty object",
+		reqMeta: json.RawMessage(`{}`),
+		want:    nil,
+	}, {
+		name:    "empty object with spaces",
+		reqMeta: json.RawMessage(`{ }`),
+		want:    nil,
+	}, {
+		name:    "changed object",
+		reqMeta: json.RawMessage(`{"elastic":{"agent":{"version":"9.4.0"}}}`),
+		want:    []byte(`{"elastic":{"agent":{"version":"9.4.0"}}}`),
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseMeta(testlog.SetLogger(t), &model.Agent{LocalMetadata: storedMeta}, &CheckinRequest{LocalMetadata: &tc.reqMeta})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func requireMarshalJSON(t *testing.T, obj interface{}) json.RawMessage {
 	data, err := json.Marshal(obj)
 	require.NoError(t, err)
@@ -1243,7 +1276,7 @@ func TestValidateCheckinRequest(t *testing.T) {
 			if tc.expErr == nil {
 				assert.NoError(t, err)
 			} else {
-				// Asserting error messages prior to ErrorAs becuase ErrorAs modifies
+				// Asserting error messages prior to ErrorAs because ErrorAs modifies
 				// the target error. If we assert error messages after calling ErrorAs
 				// we will end up with false positives.
 				assert.Equal(t, tc.expErr.Error(), err.Error())
@@ -1305,7 +1338,6 @@ func TestProcessPolicySecretPathsConcurrentDispatch(t *testing.T) {
 	errs := make([]error, agents)
 	for a := range agents {
 		wg.Add(1)
-		a := a
 		go func() {
 			defer wg.Done()
 			agent := &model.Agent{

@@ -19,7 +19,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/rs/xid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 // Test simple,
@@ -50,14 +52,42 @@ func matchOp(tb testing.TB, c bulkcase, ts time.Time) func(ops []bulk.MultiOp) b
 			SeqNo       sqn.SeqNo       `json:"action_seq_no"`
 		}
 
-		m := make(map[string]updateT)
-		if err := json.Unmarshal(ops[0].Body, &m); err != nil {
+		type scriptParamsT struct {
+			LastCheckin string          `json:"TS"`
+			Status      string          `json:"Status"`
+			UpdatedAt   string          `json:"Now"`
+			Meta        json.RawMessage `json:"Meta"`
+			SeqNo       sqn.SeqNo       `json:"SeqNo"`
+		}
+		var body struct {
+			Doc    *updateT `json:"doc"`
+			Script *struct {
+				Source string        `json:"source"`
+				Params scriptParamsT `json:"params"`
+			} `json:"script"`
+		}
+		if err := json.Unmarshal(ops[0].Body, &body); err != nil {
 			tb.Fatalf("unable to validate operation: %v", err)
 		}
 
-		sub, ok := m["doc"]
-		if !ok {
-			tb.Fatal("unable to validate operation: expected doc")
+		var sub updateT
+		if c.meta != nil {
+			// local_metadata must be replaced, not merged, so it is written with a script.
+			if body.Doc != nil {
+				tb.Fatal("unable to validate operation: expected no doc")
+			}
+			if body.Script == nil {
+				tb.Fatal("unable to validate operation: expected script")
+			}
+			if body.Script.Source != checkinReplaceObjectsScript {
+				tb.Error("script source mismatch")
+			}
+			sub = updateT(body.Script.Params)
+		} else {
+			if body.Doc == nil {
+				tb.Fatal("unable to validate operation: expected doc")
+			}
+			sub = *body.Doc
 		}
 		validateTimestamp(tb, ts.Truncate(time.Second), sub.LastCheckin)
 		validateTimestamp(tb, ts.Truncate(time.Second), sub.UpdatedAt)
@@ -204,6 +234,35 @@ func TestBulkSimple(t *testing.T) {
 			mockBulk.AssertExpectations(t)
 		})
 	}
+}
+
+func TestBulkMetaReplacesStoredObject(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+	var ops []bulk.MultiOp
+	mockBulk := ftesting.NewMockBulk()
+	captureOps := func(o []bulk.MultiOp) bool { ops = o; return true }
+	mockBulk.On("MUpdate", mock.Anything, mock.MatchedBy(captureOps), mock.Anything).
+		Return([]bulk.BulkIndexerResponseItem{}, nil).Once()
+	bc := NewBulk(mockBulk)
+
+	meta := []byte(`{"elastic":{"agent":{"version":"9.0.0"}}}`)
+	require.NoError(t, bc.CheckIn("agentID", "online", "message", meta, nil, nil, "", nil, false))
+	require.NoError(t, bc.flush(ctx))
+	mockBulk.AssertExpectations(t)
+
+	require.Len(t, ops, 1)
+	var body map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(ops[0].Body, &body))
+	require.NotContains(t, body, "doc", "a partial doc update merges objects and keeps removed keys")
+	require.Contains(t, body, "script")
+
+	var script struct {
+		Source string                     `json:"source"`
+		Params map[string]json.RawMessage `json:"params"`
+	}
+	require.NoError(t, json.Unmarshal(body["script"], &script))
+	assert.Contains(t, script.Source, "ctx._source.local_metadata = params.Meta;")
+	assert.JSONEq(t, string(meta), string(script.Params["Meta"]))
 }
 
 func validateTimestamp(tb testing.TB, start time.Time, ts string) {
