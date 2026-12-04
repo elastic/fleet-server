@@ -118,7 +118,7 @@ Build and run fleet-server with the following command:
 mage build:local && ./bin/fleet-server -c fleet-server.yml
 ```
 
-and to bring the stack down use. Note: this step also cleans up old service tokens stored locally. Deleting the containers any other way may leave them behind stale
+To bring the stack down, use the following command. This step also removes locally cached service tokens; deleting the containers another way may leave stale tokens behind.
 
 ```bash
 mage test:e2eDown
