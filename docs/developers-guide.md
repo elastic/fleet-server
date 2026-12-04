@@ -108,10 +108,12 @@ You can also bring the Elasticsearch, Kibana, Elasticsearch-remote and APM-serve
 mage test:e2eUp
 ```
 
-Build and run fleet-server with following command
+Before running Fleet Server, run `export ELASTICSEARCH_HOSTS=http://localhost:9200` in your shell: the primary Elasticsearch instance in this stack does not use TLS. Generate a Fleet Server service token in Kibana and export its value as `ELASTICSEARCH_SERVICE_TOKEN`. Configure the remaining values as described in [fleet-server configuration](#fleet-server-configuration); `mage test:e2eUp` does not configure the local Fleet Server process.
+
+Build and run fleet-server with the following command:
 
 ```bash
-mage build:local && ./bin/fleet-server -c fleet-server.yml 
+mage build:local && ./bin/fleet-server -c fleet-server.yml
 ```
 
 and to bring the stack down use
