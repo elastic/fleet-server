@@ -1194,9 +1194,6 @@ func TestParseComponents(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-func requireMarshalJSON(t *testing.T, obj interface{}) json.RawMessage {
-=======
 func TestParseMetaKeepsStoredMetaOnEmptyRequest(t *testing.T) {
 	storedMeta := json.RawMessage(`{"elastic":{"agent":{"version":"9.3.0"}}}`)
 	tests := []struct {
@@ -1229,8 +1226,7 @@ func TestParseMetaKeepsStoredMetaOnEmptyRequest(t *testing.T) {
 	}
 }
 
-func requireMarshalJSON(t *testing.T, obj any) json.RawMessage {
->>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
+func requireMarshalJSON(t *testing.T, obj interface{}) json.RawMessage {
 	data, err := json.Marshal(obj)
 	require.NoError(t, err)
 	return data
