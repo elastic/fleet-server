@@ -1191,6 +1191,38 @@ func TestParseComponents(t *testing.T) {
 	}
 }
 
+func TestParseMetaKeepsStoredMetaOnEmptyRequest(t *testing.T) {
+	storedMeta := json.RawMessage(`{"elastic":{"agent":{"version":"9.3.0"}}}`)
+	tests := []struct {
+		name    string
+		reqMeta json.RawMessage
+		want    []byte
+	}{{
+		name:    "null",
+		reqMeta: json.RawMessage(`null`),
+		want:    nil,
+	}, {
+		name:    "empty object",
+		reqMeta: json.RawMessage(`{}`),
+		want:    nil,
+	}, {
+		name:    "empty object with spaces",
+		reqMeta: json.RawMessage(`{ }`),
+		want:    nil,
+	}, {
+		name:    "changed object",
+		reqMeta: json.RawMessage(`{"elastic":{"agent":{"version":"9.4.0"}}}`),
+		want:    []byte(`{"elastic":{"agent":{"version":"9.4.0"}}}`),
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseMeta(testlog.SetLogger(t), &model.Agent{LocalMetadata: storedMeta}, &CheckinRequest{LocalMetadata: tc.reqMeta})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func requireMarshalJSON(t *testing.T, obj any) json.RawMessage {
 	data, err := json.Marshal(obj)
 	require.NoError(t, err)
