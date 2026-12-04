@@ -100,6 +100,25 @@ mage test:e2e
 
 Refer to the [e2e README](../testing/e2e/README.md) for information on how to write new tests.
 
+#### Manual testing
+
+You can also bring the Elasticsearch, Kibana, Elasticsearch-remote and APM-server stack using
+
+```bash
+mage test:e2eUp
+```
+
+Build and run fleet-server with following command
+
+```bash
+mage build:local && ./bin/fleet-server -c fleet-server.yml 
+```
+
+and to bring the stack down use
+
+```bash
+mage test:e2eDown
+```
 ### Benchmarks
 
 It's a good practice before you start your changes to establish the current baseline of the benchmarks in your machine.
