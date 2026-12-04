@@ -50,6 +50,7 @@ func matchOp(tb testing.TB, c bulkcase, ts time.Time) func(ops []bulk.MultiOp) b
 			SeqNo       sqn.SeqNo       `json:"action_seq_no"`
 		}
 
+<<<<<<< HEAD
 		m := make(map[string]updateT)
 		if err := json.Unmarshal(ops[0].Body, &m); err != nil {
 			tb.Fatalf("unable to validate operation: %v", err)
@@ -59,6 +60,39 @@ func matchOp(tb testing.TB, c bulkcase, ts time.Time) func(ops []bulk.MultiOp) b
 		if !ok {
 			tb.Fatal("unable to validate operation: expected doc")
 		}
+=======
+		type scriptParamsT struct {
+			LastCheckin   string          `json:"TS"`
+			Status        string          `json:"Status"`
+			UpdatedAt     string          `json:"Now"`
+			AgentPolicyID string          `json:"PolicyID"`
+			RevisionIDX   int64           `json:"RevisionIDX"`
+			Meta          json.RawMessage `json:"Meta"`
+			SeqNo         sqn.SeqNo       `json:"SeqNo"`
+		}
+		var body struct {
+			Doc    *updateT `json:"doc"`
+			Script *struct {
+				Source string        `json:"source"`
+				Params scriptParamsT `json:"params"`
+			} `json:"script"`
+		}
+		err := json.Unmarshal(ops[0].Body, &body)
+		require.NoErrorf(tb, err, "unable to validate operation body %s", string(ops[0].Body))
+
+		var sub updateT
+		if c.meta != nil {
+			// local_metadata must be replaced, not merged, so it is written with a script.
+			require.Nil(tb, body.Doc, "unable to validate operation: expected no doc")
+			require.NotNil(tb, body.Script, "unable to validate operation: expected script")
+			assert.Equal(tb, checkinReplaceObjectsScript, body.Script.Source)
+			sub = updateT(body.Script.Params)
+		} else {
+			require.NotNil(tb, body.Doc, "unable to validate operation: expected doc")
+			sub = *body.Doc
+		}
+
+>>>>>>> bdf7ba5 (Replace local_metadata on check-in instead of merging it (#8421))
 		validateTimestamp(tb, ts.Truncate(time.Second), sub.LastCheckin)
 		validateTimestamp(tb, ts.Truncate(time.Second), sub.UpdatedAt)
 		if c.seqno != nil {
@@ -202,6 +236,66 @@ func TestBulkSimple(t *testing.T) {
 			}
 
 			mockBulk.AssertExpectations(t)
+		})
+	}
+}
+
+func TestBulkMetaReplacesStoredObject(t *testing.T) {
+	cases := []struct {
+		name             string
+		rollbacks        []byte
+		wantRollbacksSet bool
+	}{{
+		name: "meta only",
+	}, {
+		name:             "meta with rollbacks",
+		rollbacks:        []byte(`[{"version":"9.1.0"}]`),
+		wantRollbacksSet: true,
+	}, {
+		name:             "meta with null rollbacks",
+		rollbacks:        []byte(`null`),
+		wantRollbacksSet: true,
+	}}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := testlog.SetLogger(t).WithContext(t.Context())
+			var ops []bulk.MultiOp
+			mockBulk := ftesting.NewMockBulk()
+			captureOps := func(o []bulk.MultiOp) bool { ops = o; return true }
+			mockBulk.On("MUpdate", mock.Anything, mock.MatchedBy(captureOps), mock.Anything).
+				Return([]bulk.BulkIndexerResponseItem{}, nil).Once()
+			bc := NewBulk(mockBulk)
+
+			meta := []byte(`{"elastic":{"agent":{"version":"9.0.0"}}}`)
+			opts := []Option{WithStatus("online"), WithMeta(meta)}
+			if c.rollbacks != nil {
+				opts = append(opts, WithAvailableRollbacks(c.rollbacks))
+			}
+			require.NoError(t, bc.CheckIn("agentID", opts...))
+			require.NoError(t, bc.flush(ctx))
+			mockBulk.AssertExpectations(t)
+
+			require.Len(t, ops, 1)
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(ops[0].Body, &body))
+			require.NotContains(t, body, "doc", "a partial doc update merges objects and keeps removed keys")
+			require.Contains(t, body, "script")
+
+			var script struct {
+				Source string                     `json:"source"`
+				Params map[string]json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.Unmarshal(body["script"], &script))
+			assert.Contains(t, script.Source, "ctx._source.local_metadata = params.Meta;")
+			assert.JSONEq(t, string(meta), string(script.Params["Meta"]))
+
+			var rollbacksSet bool
+			require.NoError(t, json.Unmarshal(script.Params["RollbacksSet"], &rollbacksSet))
+			assert.Equal(t, c.wantRollbacksSet, rollbacksSet)
+			if c.rollbacks != nil {
+				assert.JSONEq(t, string(c.rollbacks), string(script.Params["Rollbacks"]))
+			}
 		})
 	}
 }
