@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
@@ -35,6 +36,15 @@ func (m *mockMonitor) Run(ctx context.Context) error {
 func (m *mockMonitor) GetCheckpoint() sqn.SeqNo {
 	args := m.Called()
 	return args.Get(0).(sqn.SeqNo)
+}
+
+func (s Sub) receiveActions() []model.Action {
+	select {
+	case actions := <-s.Ch():
+		return actions
+	default:
+		return nil
+	}
 }
 
 func TestNewDispatcher(t *testing.T) {
@@ -231,6 +241,35 @@ func Test_Dispatcher_Run(t *testing.T) {
 				Type:                   "upgrade",
 			}},
 		},
+	}, {
+		name: "action with scheduling for agents that are not connected",
+		getMock: func() *mockMonitor {
+			m := &mockMonitor{}
+			ch := make(chan []es.HitT)
+			go func() {
+				ch <- []es.HitT{es.HitT{
+					Source: json.RawMessage(`{
+						"action_id": "test-action",
+						"agents": ["other1", "other2", "agent1"],
+						"rollout_duration_seconds": 600,
+						"start_time": "2022-01-02T12:00:00Z",
+						"type": "upgrade"
+					}`),
+				}}
+			}()
+			var rch <-chan []es.HitT = ch
+			m.On("Output").Return(rch)
+			return m
+		},
+		expect: map[string][]model.Action{
+			"agent1": []model.Action{model.Action{
+				ActionID:               "test-action",
+				Agents:                 nil,
+				RolloutDurationSeconds: 600,
+				StartTime:              "2022-01-02T12:06:40Z",
+				Type:                   "upgrade",
+			}},
+		},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -306,6 +345,7 @@ func Test_Dispatcher_Run(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func Test_offsetStartTime(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -370,4 +410,26 @@ func Test_offsetStartTime(t *testing.T) {
 			assert.Equal(t, tt.result, r)
 		})
 	}
+=======
+func TestDispatcherWaitsOnlyForConnectedAgents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sub := Sub{agentID: "connected", ch: make(chan []model.Action, 1)}
+		d := &Dispatcher{limit: rate.NewLimiter(rate.Every(50*time.Millisecond), 1), subs: map[string]Sub{"connected": sub}}
+		start := time.Now()
+
+		d.process(t.Context(), []es.HitT{{
+			Source: json.RawMessage(`{
+				"action_id": "test-action",
+				"agents": ["other1", "other2", "other3", "other4", "connected"],
+				"type": "upgrade"
+			}`),
+		}})
+
+		elapsed := time.Since(start)
+		assert.Zero(t, elapsed, "process waited for the agents that are not connected")
+
+		actions := sub.receiveActions()
+		assert.Len(t, actions, 1)
+	})
+>>>>>>> c8e2b01 (Dispatch actions only to agents connected to each instance (#8391))
 }
