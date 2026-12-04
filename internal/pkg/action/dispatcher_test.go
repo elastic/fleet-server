@@ -38,6 +38,15 @@ func (m *mockMonitor) GetCheckpoint() sqn.SeqNo {
 	return args.Get(0).(sqn.SeqNo) //nolint:errcheck // we don't need to check here
 }
 
+func receiveActions(sub Sub) []model.Action {
+	select {
+	case actions := <-sub.Ch():
+		return actions
+	default:
+		return nil
+	}
+}
+
 func TestNewDispatcher(t *testing.T) {
 	m := &mockMonitor{}
 	bulker := ftesting.NewMockBulk()
@@ -73,6 +82,7 @@ func Test_Dispatcher_Run(t *testing.T) {
 	tests := []struct {
 		name     string
 		throttle time.Duration
+		seqNo    sqn.SeqNo
 		getMock  func() *mockMonitor
 		expect   map[string][]model.Action
 	}{{
@@ -234,6 +244,85 @@ func Test_Dispatcher_Run(t *testing.T) {
 				Type:                   "upgrade",
 			}},
 		},
+	}, {
+		name:  "actions after the sequence number of the check-in",
+		seqNo: sqn.SeqNo{10},
+		getMock: func() *mockMonitor {
+			m := &mockMonitor{}
+			ch := make(chan []es.HitT)
+			go func() {
+				ch <- []es.HitT{{
+					SeqNo: 5,
+					Source: json.RawMessage(`{
+						"action_id": "action-5",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}, {
+					SeqNo: 10,
+					Source: json.RawMessage(`{
+						"action_id": "action-10",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}, {
+					SeqNo: 15,
+					Source: json.RawMessage(`{
+						"action_id": "action-15",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}}
+			}()
+			var rch <-chan []es.HitT = ch
+			m.On("Output").Return(rch)
+			return m
+		},
+		expect: map[string][]model.Action{
+			"agent1": []model.Action{model.Action{
+				SeqNo:    15,
+				ActionID: "action-15",
+				Type:     "upgrade",
+			}},
+		},
+	}, {
+		name:  "all actions are dispatched when the check-in has an empty sequence number",
+		seqNo: sqn.SeqNo{},
+		getMock: func() *mockMonitor {
+			m := &mockMonitor{}
+			ch := make(chan []es.HitT)
+			go func() {
+				ch <- []es.HitT{{
+					SeqNo: 0,
+					Source: json.RawMessage(`{
+						"action_id": "action-0",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}, {
+					SeqNo: 5,
+					Source: json.RawMessage(`{
+						"action_id": "action-5",
+						"agents": ["agent1"],
+						"type": "upgrade"
+					}`),
+				}}
+			}()
+			var rch <-chan []es.HitT = ch
+			m.On("Output").Return(rch)
+			return m
+		},
+		expect: map[string][]model.Action{
+			"agent1": {{
+				SeqNo:    0,
+				ActionID: "action-0",
+				Type:     "upgrade",
+			}, {
+				SeqNo:    5,
+				ActionID: "action-5",
+				Type:     "upgrade",
+			}},
+		},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,14 +337,17 @@ func Test_Dispatcher_Run(t *testing.T) {
 				subs: map[string]Sub{
 					"agent1": Sub{
 						agentID: "agent1",
+						seqNo:   tt.seqNo,
 						ch:      make(chan []model.Action, 1),
 					},
 					"agent2": Sub{
 						agentID: "agent2",
+						seqNo:   tt.seqNo,
 						ch:      make(chan []model.Action, 1),
 					},
 					"agent3": Sub{
 						agentID: "agent3",
+						seqNo:   tt.seqNo,
 						ch:      make(chan []model.Action, 1),
 					},
 				},
@@ -373,4 +465,21 @@ func Test_offsetStartTime(t *testing.T) {
 			assert.Equal(t, tt.result, r)
 		})
 	}
+}
+
+func TestDispatcherSendsNothingWhenTheAgentHasAllActions(t *testing.T) {
+	sub := Sub{agentID: "agent1", seqNo: sqn.SeqNo{10}, ch: make(chan []model.Action, 1)}
+	d := &Dispatcher{limit: rate.NewLimiter(rate.Inf, 1), subs: map[string]Sub{"agent1": sub}}
+
+	d.process(t.Context(), []es.HitT{{
+		SeqNo: 10,
+		Source: json.RawMessage(`{
+			"action_id": "action-10",
+			"agents": ["agent1"],
+			"type": "upgrade"
+		}`),
+	}})
+
+	actions := receiveActions(sub)
+	assert.Nil(t, actions, "the agent was woken up without new actions")
 }
