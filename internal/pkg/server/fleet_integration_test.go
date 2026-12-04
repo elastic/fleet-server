@@ -900,7 +900,7 @@ func Test_Agent_Enrollment_Id_Invalidated_API_key(t *testing.T) {
 	// invalidate first api key to verify if second enroll works like this
 	t.Log("invalidate the first agent api key")
 	t.Log(agent.AccessAPIKeyID)
-	if err = srv.bulker.APIKeyInvalidate(ctx, agent.AccessAPIKeyID); err != nil {
+	if _, err = srv.bulker.APIKeyInvalidate(ctx, agent.AccessAPIKeyID); err != nil {
 		t.Fatal("Could not invalidate API key")
 	}
 
