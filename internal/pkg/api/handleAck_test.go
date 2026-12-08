@@ -1358,7 +1358,7 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 	const policyID = "policy1"
 	newAgent := func() *model.Agent {
 		return &model.Agent{
-			ESDocument:        model.ESDocument{Id: "agent1"},
+			Id:                "agent1",
 			PolicyID:          policyID,
 			PolicyRevisionIdx: 1,
 			Outputs: map[string]*model.PolicyOutput{
