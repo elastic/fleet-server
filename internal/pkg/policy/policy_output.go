@@ -51,6 +51,10 @@ type Output struct {
 	Type         string
 	ServiceToken string
 	Role         *RoleT
+
+	// We need below fields to ensure we only retire API keys after an agent has updated to new policy
+	PolicyID    string
+	RevisionIdx int64
 }
 
 // OutputSecretCandidate identifies a secret whose reference may or may not have
@@ -162,7 +166,7 @@ func (p *Output) prepareElasticsearch(
 		agent.Outputs[p.Name] = output
 	}
 
-	if err := retireRemovedOutputs(ctx, zlog, bulker, agent, p.Name, outputMap); err != nil {
+	if err := p.retireRemovedOutputs(ctx, zlog, bulker, agent, outputMap); err != nil {
 		return err
 	}
 
@@ -252,7 +256,7 @@ func (p *Output) prepareElasticsearch(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up default output key.")
 
-		if err := persistNewOutputAPIKey(ctx, zlog, bulker, agent, p.Name, OutputTypeElasticsearch, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeElasticsearch, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -310,7 +314,7 @@ func (p *Output) prepareOTLP(
 		if _, ok := agent.Outputs[p.Name]; !ok {
 			agent.Outputs[p.Name] = &model.PolicyOutput{}
 		}
-		if err := retireRemovedOutputs(ctx, zlog, bulker, agent, p.Name, outputMap); err != nil {
+		if err := p.retireRemovedOutputs(ctx, zlog, bulker, agent, outputMap); err != nil {
 			return err
 		}
 
@@ -322,10 +326,12 @@ func (p *Output) prepareOTLP(
 		// active key fields. The entry persists so the ack/checkin gate can retire the key —
 		// the same deferred pattern used by retireRemovedOutputs for surviving outputs.
 		retiring := model.ToRetireAPIKeyIdsItems{
-			ID:         prev.APIKeyID,
-			RetiredAt:  time.Now().UTC().Format(time.RFC3339),
-			Output:     p.Name,
-			OutputType: prev.Type,
+			ID:          prev.APIKeyID,
+			RetiredAt:   time.Now().UTC().Format(time.RFC3339),
+			Output:      p.Name,
+			OutputType:  prev.Type,
+			PolicyID:    p.PolicyID,
+			RevisionIdx: p.RevisionIdx,
 		}
 		if secretID, ok := secret.ParseSecretReference(prev.APIKey); ok {
 			retiring.SecretID = secretID
@@ -366,7 +372,7 @@ func (p *Output) prepareOTLP(
 		agent.Outputs[p.Name] = output
 	}
 
-	if err := retireRemovedOutputs(ctx, zlog, bulker, agent, p.Name, outputMap); err != nil {
+	if err := p.retireRemovedOutputs(ctx, zlog, bulker, agent, outputMap); err != nil {
 		return err
 	}
 
@@ -414,7 +420,7 @@ func (p *Output) prepareOTLP(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up OTLP output key.")
 
-		if err := persistNewOutputAPIKey(ctx, zlog, bulker, agent, p.Name, OutputTypeOTLP, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeOTLP, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -646,7 +652,7 @@ func agentDocOutputType(t string) string {
 }
 
 // retireRemovedOutputs retires all outputs present in agent.Outputs but absent from outputMap.
-// For each, it parks a retirement record on survivingOutputName and removes the stale doc entry.
+// For each, it parks a retirement record on the surviving output p and removes the stale doc entry.
 //
 // This is called once per surviving output, so the in-memory delete is essential: without it
 // every surviving output's Prepare call would find the same stale entry and park a duplicate
@@ -656,14 +662,14 @@ func agentDocOutputType(t string) string {
 // Park before remove: if the remove Update fails the record is already committed, so the key
 // is still invalidated at ack and the stale entry is reprocessed next check-in. The reverse
 // order would destroy the only record of the key on failure.
-func retireRemovedOutputs(
+func (p *Output) retireRemovedOutputs(
 	ctx context.Context,
 	zlog zerolog.Logger,
 	bulker bulk.Bulk,
 	agent *model.Agent,
-	survivingOutputName string,
 	outputMap map[string]map[string]any,
 ) error {
+	survivingOutputName := p.Name
 	for agentOutputName, agentOutput := range agent.Outputs {
 		if _, stillInPolicy := outputMap[agentOutputName]; stillInPolicy {
 			continue
@@ -689,10 +695,12 @@ func retireRemovedOutputs(
 		})
 		if agentOutput.APIKeyID != "" && !alreadyParked {
 			retiring := model.ToRetireAPIKeyIdsItems{
-				ID:         agentOutput.APIKeyID,
-				RetiredAt:  time.Now().UTC().Format(time.RFC3339),
-				Output:     agentOutputName,
-				OutputType: agentOutput.Type,
+				ID:          agentOutput.APIKeyID,
+				RetiredAt:   time.Now().UTC().Format(time.RFC3339),
+				Output:      agentOutputName,
+				OutputType:  agentOutput.Type,
+				PolicyID:    p.PolicyID,
+				RevisionIdx: p.RevisionIdx,
 			}
 			if secretID, ok := secret.ParseSecretReference(agentOutput.APIKey); ok {
 				retiring.SecretID = secretID
@@ -794,18 +802,18 @@ func updateOutputAPIKeyRoles(
 // and syncs the in-memory output. agentDocType is part of key state: it determines ack-time
 // routing and whether a type transition requires rotation, so it is written unconditionally
 // alongside every new key.
-func persistNewOutputAPIKey(
+func (p *Output) persistNewOutputAPIKey(
 	ctx context.Context,
 	zlog zerolog.Logger,
 	bulker bulk.Bulk,
 	agent *model.Agent,
-	outputName string,
 	agentDocType string,
 	output *model.PolicyOutput,
 	role *RoleT,
 	outputAPIKey *apikey.APIKey,
 	secretCandidateCollector OutputSecretCandidateCollector,
 ) error {
+	outputName := p.Name
 	secretID, err := bulker.WriteSecret(ctx, outputAPIKey.Agent())
 	if err != nil {
 		return fmt.Errorf("failed writing output API key secret: %w", err)
@@ -820,10 +828,12 @@ func persistNewOutputAPIKey(
 	}
 	if output.APIKeyID != "" {
 		retiring := model.ToRetireAPIKeyIdsItems{
-			ID:         output.APIKeyID,
-			RetiredAt:  time.Now().UTC().Format(time.RFC3339),
-			Output:     outputName,
-			OutputType: output.Type,
+			ID:          output.APIKeyID,
+			RetiredAt:   time.Now().UTC().Format(time.RFC3339),
+			Output:      outputName,
+			OutputType:  output.Type,
+			PolicyID:    p.PolicyID,
+			RevisionIdx: p.RevisionIdx,
 		}
 		if secretID, ok := secret.ParseSecretReference(output.APIKey); ok {
 			retiring.SecretID = secretID

@@ -629,8 +629,14 @@ type ToRetireAPIKeyIdsItems struct {
 	// Output type at the time this key was minted (e.g. elasticsearch, otlp). Used to route invalidation to the correct cluster without relying on current policy state. Empty for records that predate this field.
 	OutputType string `json:"output_type,omitempty"`
 
+	// ID of the policy whose preparation retired the API key. The key is only invalidated once the agent reports or acks that policy at revision_idx or later. Empty for records that predate this field.
+	PolicyID string `json:"policy_id,omitempty"`
+
 	// Date/time the API key was retired
 	RetiredAt string `json:"retired_at,omitempty"`
+
+	// Revision of policy_id whose preparation retired the API key. The key is only invalidated once the agent reports or acks this revision or a later one. Empty for records that predate this field.
+	RevisionIdx int64 `json:"revision_idx,omitempty"`
 
 	// Fleet secret ID for the retired API key, if the key was stored in .fleet-secrets
 	SecretID string `json:"secret_id,omitempty"`

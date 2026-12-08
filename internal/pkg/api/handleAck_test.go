@@ -1350,3 +1350,51 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
 	})
 }
+
+// TestHandlePolicyChangeGatesRetirementOnAckedRevision checks that the ack path gates on the
+// acked revision rather than the agent doc's stored revision, which is only advanced afterwards.
+func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
+	const policyID = "policy1"
+	newAgent := func() *model.Agent {
+		return &model.Agent{
+			ESDocument:        model.ESDocument{Id: "agent1"},
+			PolicyID:          policyID,
+			PolicyRevisionIdx: 1,
+			Outputs: map[string]*model.PolicyOutput{
+				"default": {
+					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
+						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("ack for an intermediate revision keeps the key", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once()
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":2")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
+	})
+
+	t.Run("ack for the parking revision retires the key before the doc revision is advanced", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":3")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+	})
+}

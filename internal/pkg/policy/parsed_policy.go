@@ -110,7 +110,7 @@ func NewParsedPolicy(ctx context.Context, bulker bulk.Bulk, p model.Policy) (*Pa
 		return nil, fmt.Errorf("failed to get secret values: %w", err)
 	}
 
-	policyOutputs, err := constructPolicyOutputs(p.Data.Outputs, roles)
+	policyOutputs, err := constructPolicyOutputs(p.Data.Outputs, roles, p.PolicyID, p.RevisionIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,7 @@ func NewParsedPolicy(ctx context.Context, bulker bulk.Bulk, p model.Policy) (*Pa
 	return pp, nil
 }
 
-func constructPolicyOutputs(outputs map[string]map[string]any, roles map[string]RoleT) (map[string]Output, error) {
+func constructPolicyOutputs(outputs map[string]map[string]any, roles map[string]RoleT, policyID string, revisionIdx int64) (map[string]Output, error) {
 	result := make(map[string]Output, len(outputs))
 
 	for k, v := range outputs {
@@ -217,8 +217,10 @@ func constructPolicyOutputs(outputs map[string]map[string]any, roles map[string]
 			return nil, fmt.Errorf("missing or invalid output type: %+v", v)
 		}
 		p := Output{
-			Name: k,
-			Type: typeStr,
+			Name:        k,
+			Type:        typeStr,
+			PolicyID:    policyID,
+			RevisionIdx: revisionIdx,
 		}
 
 		if role, ok := roles[k]; ok {

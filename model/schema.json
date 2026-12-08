@@ -438,6 +438,14 @@
           "output_type": {
             "description": "Output type at the time this key was minted (e.g. elasticsearch, otlp). Used to route invalidation to the correct cluster without relying on current policy state. Empty for records that predate this field.",
             "type": "string"
+          },
+          "policy_id": {
+            "description": "ID of the policy whose preparation retired the API key. The key is only invalidated once the agent reports or acks that policy at revision_idx or later. Empty for records that predate this field.",
+            "type": "string"
+          },
+          "revision_idx": {
+            "description": "Revision of policy_id whose preparation retired the API key. The key is only invalidated once the agent reports or acks this revision or a later one. Empty for records that predate this field.",
+            "type": "integer"
           }
         }
       }
