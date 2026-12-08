@@ -1353,6 +1353,7 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 
 // TestHandlePolicyChangeGatesRetirementOnAckedRevision checks that the ack path gates on the
 // acked revision rather than the agent doc's stored revision, which is only advanced afterwards.
+// Records parked by a previous policy or predating the revision fields are retired on any ack.
 func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 	const policyID = "policy1"
 	newAgent := func() *model.Agent {
@@ -1364,15 +1365,19 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 				"default": {
 					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
 						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
+						{ID: "reassigned", PolicyID: "policy0", RevisionIdx: 9},
+						{ID: "legacy", SecretID: "secret-legacy"},
 					},
 				},
 			},
 		}
 	}
 
-	t.Run("ack for an intermediate revision keeps the key", func(t *testing.T) {
+	t.Run("ack for an intermediate revision keeps the key parked by a later revision", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"reassigned", "legacy"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
 		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once()
 		ack := &AckT{bulk: bulker}
 
@@ -1380,15 +1385,15 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 		require.NoError(t, err)
 
 		bulker.AssertExpectations(t)
-		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
-		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "secret1")
 	})
 
 	t.Run("ack for the parking revision retires the key before the doc revision is advanced", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
-		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "reassigned", "legacy"}).Return(nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
 		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
 		ack := &AckT{bulk: bulker}
 

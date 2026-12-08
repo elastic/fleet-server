@@ -577,11 +577,8 @@ func updateAPIKey(ctx context.Context,
 			}
 		}
 	}
-	// Process retirement records regardless of whether an active key is present.
-	// This handles entries that park records without a live replacement key — e.g.,
-	// an mOTLP→external OTLP transition where the output survives but the key is retired.
-	// Records parked by a revision the agent has not applied yet are left untouched:
-	// their keys are still in use, so neither the key nor its secret may be removed.
+
+	// remove API keys that are no longer being used by the agent
 	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
 	invalidateAPIKeys(ctx, zlog, bulk, due, apiKeyID)
 	deleteRetiredSecrets(ctx, zlog, bulk, due)
