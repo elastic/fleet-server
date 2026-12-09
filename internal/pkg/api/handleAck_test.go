@@ -946,6 +946,46 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// A stale REENROLL (not newer than the episode token) is ignored, so a
+			// failure to record its result must not block a fresh UNENROLL in the
+			// same batch: the agent still enters pending uninstall.
+			name: "result write failure for a stale reenroll does not block a fresh unenroll",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:        "access-key-id",
+				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:      false,
+				UninstallTransitionAt: "2026-12-09T10:00:00Z", // token from a prior episode
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // fresh UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // stale REENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusOK),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T09:00:00Z")
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
 			// A batch with a fresh UNENROLL and a stale REENROLL retry (appearing
 			// last). The stale REENROLL does not supersede the episode token, so it
 			// must not win the selection or hide the UNENROLL: the agent enters

@@ -326,8 +326,9 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 			setError(n, err)
 			// Record a failed result write for a pending/reenroll action so the
 			// post-loop handling can fail the paired action too. An action the agent
-			// reported as failed is never applied, so it has no transition to pair.
-			if event.Error == nil {
+			// reported as failed is never applied, and a stale one (not newer than
+			// the episode token) is ignored, so neither has a transition to pair.
+			if event.Error == nil && supersedes(action.Timestamp, agent.UninstallTransitionAt) {
 				switch action.Type {
 				case TypeUnenroll:
 					if agentSupportsUninstall(log, agent) {
@@ -428,7 +429,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		}
 
 		switch {
-		case (unenrolls.resultFailed && len(reenrolls.idxs) > 0) || (reenrolls.resultFailed && len(unenrolls.idxs) > 0):
+		case (unenrolls.resultFailed && reenrolls.eligible(token)) || (reenrolls.resultFailed && unenrollEligible):
 			// One half of an unenroll+reenroll pair failed to record its result.
 			// Fail the other half too and apply no transition, so the agent retries
 			// the whole pair rather than being left on a partial transition.
@@ -1014,10 +1015,11 @@ type transitionAcks struct {
 	idxs      []int  // request positions of the acks to apply
 	createdAt string // created_at of the newest action
 	newestIdx int    // request position of that action; the later one on equal created_at
-	// resultFailed records that an ack the agent reported as successful failed
-	// to record its action result. The agent retries only failed items, so the
-	// other half of an unenroll+reenroll pair must then be failed too rather than
-	// acted on as a partial transition.
+	// resultFailed records that an ack the agent reported as successful, for an
+	// action newer than the episode token, failed to record its action result.
+	// The agent retries only failed items, so the other half of an
+	// unenroll+reenroll pair must then be failed too rather than acted on as a
+	// partial transition.
 	resultFailed bool
 }
 
