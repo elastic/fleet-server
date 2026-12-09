@@ -117,14 +117,20 @@ func (d *Dispatcher) process(ctx context.Context, hits []es.HitT) {
 			zerolog.Ctx(ctx).Error().Err(err).Msg("Failed to unmarshal action document")
 			break
 		}
-		numAgents := len(action.Agents)
+		rollout, err := model.NewActionRollout(action)
+		if err != nil {
+			zerolog.Ctx(ctx).Error().Err(err).Str(logger.ActionID, action.ActionID).Msg("unable to parse start_time string")
+		}
 		for i, agentID := range action.Agents {
-			arr := agentActions[agentID]
-			actionNoAgents := action
-			actionNoAgents.StartTime = offsetStartTime(ctx, action.StartTime, action.RolloutDurationSeconds, i, numAgents)
-			actionNoAgents.Agents = nil
-			arr = append(arr, actionNoAgents)
-			agentActions[agentID] = arr
+			if _, ok := d.getSub(agentID); !ok {
+				continue
+			}
+			agentAction, err := rollout.ForAgent(i)
+			if err != nil {
+				zerolog.Ctx(ctx).Error().Err(err).Str(logger.ActionID, action.ActionID).Str(logger.AgentID, agentID).Msg("unable to build action for agent")
+				continue
+			}
+			agentActions[agentID] = append(agentActions[agentID], agentAction)
 		}
 	}
 
@@ -135,23 +141,6 @@ func (d *Dispatcher) process(ctx context.Context, hits []es.HitT) {
 		}
 		d.dispatch(ctx, agentID, actions)
 	}
-}
-
-// offsetStartTime will return a new start time between start:start+dur based on index i and the total number of agents
-// As we expect i < total  the latest return time will always be < start+dur
-func offsetStartTime(ctx context.Context, start string, dur int64, i, total int) string {
-
-	if start == "" {
-		return ""
-	}
-	startTS, err := time.Parse(time.RFC3339, start)
-	if err != nil {
-		zerolog.Ctx(ctx).Error().Err(err).Msg("unable to parse start_time string")
-		return ""
-	}
-	d := time.Second * time.Duration(dur)
-	startTS = startTS.Add((d * time.Duration(i)) / time.Duration(total)) // adjust start to a position within the range
-	return startTS.Format(time.RFC3339)
 }
 
 // getSub returns the subscription (if any) for the specified agentID.
