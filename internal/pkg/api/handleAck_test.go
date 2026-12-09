@@ -285,6 +285,20 @@ func matchAction(tb testing.TB, actionID string) func(body []byte) bool {
 	}
 }
 
+// expectAction serves the action with the given ID and type from the action
+// lookup, with its created_at (@timestamp) when createdAt is non-empty.
+func expectAction(t *testing.T, m *ftesting.MockBulk, actionID, actionType, createdAt string) {
+	t.Helper()
+	src := fmt.Sprintf(`{"action_id":%q,"type":%q`, actionID, actionType)
+	if createdAt != "" {
+		src += fmt.Sprintf(`,"@timestamp":%q`, createdAt)
+	}
+	src += "}"
+	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, actionID)), mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{Source: []byte(src)}},
+	}, nil)
+}
+
 func TestHandleAckEvents(t *testing.T) {
 	// minimal sufficient config for the test
 	cfg := &config.Server{
@@ -564,10 +578,7 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", "")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
 				// No APIKeyInvalidate mock: nothing may be revoked when the write fails.
@@ -689,10 +700,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The update clears the pending-uninstall state without deactivating
 				// the agent. uninstall_pending_since is explicitly nulled.
@@ -729,10 +737,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a no-op reenroll must not touch the agent document.
 				return m
@@ -760,10 +765,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T11:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
@@ -798,10 +800,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T09:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale reenroll must not touch the agent document.
 				return m
@@ -830,10 +829,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", "2026-12-09T09:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale unenroll replay must not touch the agent.
 				return m
@@ -863,14 +859,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T10:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T11:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The reenroll state update fails; both acks must be marked failed.
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
@@ -903,14 +893,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T10:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T11:00:00Z")
 				// The REENROLL result write (id "<action>:<agent>") fails; the
 				// UNENROLL result write succeeds.
 				m.On("Create", mock.Anything, mock.Anything,
@@ -945,14 +929,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T10:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T11:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything,
 					mock.MatchedBy(func(id string) bool {
 						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
@@ -988,14 +966,8 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T09:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The UNENROLL wins: the agent enters pending uninstall and the token
 				// advances to the UNENROLL action's created_at.
@@ -1029,18 +1001,9 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "3b12dcd8-bde0-4045-92dc-c4b27668d739")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"3b12dcd8-bde0-4045-92dc-c4b27668d739","type":"REENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
-					}}}, nil)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "3b12dcd8-bde0-4045-92dc-c4b27668d739", "REENROLL", "2026-12-09T09:00:00Z")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
@@ -1074,14 +1037,8 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`),
-					}}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
-					Hits: []es.HitT{{
-						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
-					}}}, nil)
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REENROLL", "")
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The completed pair clears pending (idempotent) and forces a policy
 				// resend; it must not deactivate the agent.
