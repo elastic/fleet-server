@@ -55,25 +55,38 @@ func episodeNanos(ts string) int64 {
 }
 
 func TestReenrollWinsBatch(t *testing.T) {
-	const earlier, later = "2026-12-09T10:00:00Z", "2026-12-09T11:00:00Z"
+	const token, stale, earlier, later = "2026-12-09T09:00:00Z", "2026-12-09T08:00:00Z", "2026-12-09T10:00:00Z", "2026-12-09T11:00:00Z"
+	// ack is an acknowledged action: its request position and created_at.
+	type ack struct {
+		idx       int
+		createdAt string
+	}
 	tests := []struct {
-		name                               string
-		reenrollEligible, unenrollEligible bool
-		latestReenroll, latestUnenroll     string
-		reenrollIdx, unenrollIdx           int
-		want                               bool
+		name               string
+		token              string
+		reenroll, unenroll []ack
+		want               bool
 	}{
-		{name: "reenroll not eligible", reenrollEligible: false, unenrollEligible: true, reenrollIdx: 1, unenrollIdx: 0, want: false},
-		{name: "only reenroll eligible", reenrollEligible: true, unenrollEligible: false, reenrollIdx: 0, unenrollIdx: 1, want: true},
-		{name: "newer reenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: later, latestUnenroll: earlier, reenrollIdx: 0, unenrollIdx: 1, want: true},
-		{name: "newer unenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: later, reenrollIdx: 1, unenrollIdx: 0, want: false},
-		{name: "equal timestamps fall back to request order (reenroll last)", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: earlier, reenrollIdx: 1, unenrollIdx: 0, want: true},
-		{name: "missing timestamps fall back to request order (unenroll last)", reenrollEligible: true, unenrollEligible: true, reenrollIdx: 0, unenrollIdx: 1, want: false},
+		{name: "no reenroll", token: token, unenroll: []ack{{0, earlier}}, want: false},
+		{name: "stale reenroll is not eligible", token: token, reenroll: []ack{{1, stale}}, unenroll: []ack{{0, earlier}}, want: false},
+		{name: "only reenroll eligible", token: token, reenroll: []ack{{0, earlier}}, unenroll: []ack{{1, stale}}, want: true},
+		{name: "no unenroll", token: token, reenroll: []ack{{0, earlier}}, want: true},
+		{name: "newer reenroll wins regardless of request order", token: token, reenroll: []ack{{0, later}}, unenroll: []ack{{1, earlier}}, want: true},
+		{name: "newer unenroll wins regardless of request order", token: token, reenroll: []ack{{1, earlier}}, unenroll: []ack{{0, later}}, want: false},
+		{name: "equal timestamps fall back to request order (reenroll last)", token: token, reenroll: []ack{{1, earlier}}, unenroll: []ack{{0, earlier}}, want: true},
+		{name: "missing timestamps fall back to request order (unenroll last)", reenroll: []ack{{0, ""}}, unenroll: []ack{{1, ""}}, want: false},
+		{name: "tie uses the position of the newest action, not of an older one", token: token, reenroll: []ack{{0, later}, {2, earlier}}, unenroll: []ack{{1, later}}, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := reenrollWinsBatch(tc.reenrollEligible, tc.unenrollEligible, tc.latestReenroll, tc.latestUnenroll, tc.reenrollIdx, tc.unenrollIdx)
-			assert.Equal(t, tc.want, got)
+			var reenrolls, unenrolls transitionAcks
+			for _, a := range tc.reenroll {
+				reenrolls.add(a.idx, a.createdAt)
+			}
+			for _, a := range tc.unenroll {
+				unenrolls.add(a.idx, a.createdAt)
+			}
+			assert.Equal(t, tc.want, reenrollWinsBatch(&reenrolls, &unenrolls, tc.token))
 		})
 	}
 }

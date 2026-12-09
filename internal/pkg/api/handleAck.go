@@ -221,37 +221,15 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// invalidateIdxs collects acks that invalidate the agent's API keys and
 	// deactivate it: terminal actions (MIGRATE, UNINSTALL) and UNENROLL acks from
 	// agents that don't support the remote UNINSTALL flow (legacy behavior).
-	// uninstallPendingIdxs collects UNENROLL acks from agents that do support it,
-	// which instead keep the agent's access key and move it into the
-	// pending-uninstall state so a follow-up UNINSTALL can still reach it, until a
-	// later UNINSTALL finally invalidates it. (The agent itself enforces which
-	// actions it accepts while awaiting uninstall; Fleet Server does not filter.)
+	// unenrolls collects UNENROLL acks from agents that do support it, which
+	// instead keep the agent's access key and move it into the pending-uninstall
+	// state so a follow-up UNINSTALL can still reach it, until a later UNINSTALL
+	// finally invalidates it. (The agent itself enforces which actions it accepts
+	// while awaiting uninstall; Fleet Server does not filter.)
+	// reenrolls collects REENROLL acks, which return a pending-uninstall agent to
+	// normal operation (see handleReenroll).
 	var invalidateIdxs []int
-	var uninstallPendingIdxs []int
-	// reenrollIdxs collects REENROLL acks, which return a pending-uninstall agent
-	// to normal operation: clear the pending-uninstall state so the agent is no
-	// longer awaiting a remote uninstall, and set the policy_resend marker so the
-	// next check-in re-sends the policy regardless of revision or output keys (see
-	// handleReenroll).
-	var reenrollIdxs []int
-	// latestUnenrollCreatedAt and latestReenrollCreatedAt hold the created_at of
-	// the newest UNENROLL (pending) and REENROLL action acked in this request. The
-	// newest action of each type (by created_at, not request order) decides the
-	// agent's final pending-uninstall state, and each is compared against the
-	// persisted episode token (uninstall_transition_at) so a stale/replayed ack
-	// cannot flip a newer episode. latestUnenrollIdx and latestReenrollIdx hold
-	// the request position of those newest actions (the later one on equal
-	// created_at), used to break a tie between the two types.
-	var latestUnenrollCreatedAt string
-	var latestReenrollCreatedAt string
-	latestUnenrollIdx, latestReenrollIdx := -1, -1
-	// unenrollResultFailed/reenrollResultFailed record that one half of an
-	// unenroll+reenroll pair that the agent reported as successful failed to record
-	// its action result. The agent retries only failed items, so if the pair is
-	// split this way the other half must be failed too (see the post-loop
-	// handling) rather than acted on as a partial transition.
-	var unenrollResultFailed bool
-	var reenrollResultFailed bool
+	var unenrolls, reenrolls transitionAcks
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -353,10 +331,10 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 				switch action.Type {
 				case TypeUnenroll:
 					if agentSupportsUninstall(log, agent) {
-						unenrollResultFailed = true
+						unenrolls.resultFailed = true
 					}
 				case TypeReenroll:
-					reenrollResultFailed = true
+					reenrolls.resultFailed = true
 				}
 			}
 		} else {
@@ -381,10 +359,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// legacy behavior: their credentials are invalidated immediately
 					// on unenroll.
 					if agentSupportsUninstall(log, agent) {
-						uninstallPendingIdxs = append(uninstallPendingIdxs, n)
-						if !beforeRFC3339(action.Timestamp, latestUnenrollCreatedAt) {
-							latestUnenrollCreatedAt, latestUnenrollIdx = action.Timestamp, n
-						}
+						unenrolls.add(n, action.Timestamp)
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
 					}
@@ -393,10 +368,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// uninstall: clear the pending-uninstall state so the agent
 					// resumes normal operation, and set the policy_resend marker so
 					// the next check-in re-sends the policy (see handleReenroll).
-					reenrollIdxs = append(reenrollIdxs, n)
-					if !beforeRFC3339(action.Timestamp, latestReenrollCreatedAt) {
-						latestReenrollCreatedAt, latestReenrollIdx = action.Timestamp, n
-					}
+					reenrolls.add(n, action.Timestamp)
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -446,42 +418,41 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// leave an inactive agent in an inconsistent state.
 	if len(invalidateIdxs) == 0 {
 		token := agent.UninstallTransitionAt
-		unenrollEligible := len(uninstallPendingIdxs) > 0 && supersedes(latestUnenrollCreatedAt, token)
-		reenrollEligible := len(reenrollIdxs) > 0 && supersedes(latestReenrollCreatedAt, token)
+		unenrollEligible := unenrolls.eligible(token)
 
 		switch {
-		case (unenrollResultFailed && len(reenrollIdxs) > 0) || (reenrollResultFailed && len(uninstallPendingIdxs) > 0):
+		case (unenrolls.resultFailed && len(reenrolls.idxs) > 0) || (reenrolls.resultFailed && len(unenrolls.idxs) > 0):
 			// One half of an unenroll+reenroll pair failed to record its result.
 			// Fail the other half too and apply no transition, so the agent retries
 			// the whole pair rather than being left on a partial transition.
 			err := errors.New("unenroll/reenroll pair acknowledged only in part; retry both")
-			for _, idx := range reenrollIdxs {
+			for _, idx := range reenrolls.idxs {
 				setError(idx, err)
 			}
-			for _, idx := range uninstallPendingIdxs {
+			for _, idx := range unenrolls.idxs {
 				setError(idx, err)
 			}
-		case reenrollWinsBatch(reenrollEligible, unenrollEligible, latestReenrollCreatedAt, latestUnenrollCreatedAt, latestReenrollIdx, latestUnenrollIdx):
+		case reenrollWinsBatch(&reenrolls, &unenrolls, token):
 			// An eligible UNENROLL in the same batch (a complete
 			// unenroll-then-reenroll pair) means the agent stopped its components,
 			// so the policy is re-sent even if the REENROLL carries no created_at.
 			// On failure, fail both halves of the pair so the agent retries the
 			// whole transition.
-			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt, unenrollEligible); err != nil {
+			if err := ack.handleReenroll(ctx, zlog, agent, reenrolls.createdAt, unenrollEligible); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
-				for _, idx := range reenrollIdxs {
+				for _, idx := range reenrolls.idxs {
 					setError(idx, err)
 				}
 				if unenrollEligible {
-					for _, idx := range uninstallPendingIdxs {
+					for _, idx := range unenrolls.idxs {
 						setError(idx, err)
 					}
 				}
 			}
 		case unenrollEligible:
-			if err := ack.handleUninstallPending(ctx, zlog, agent, latestUnenrollCreatedAt); err != nil {
+			if err := ack.handleUninstallPending(ctx, zlog, agent, unenrolls.createdAt); err != nil {
 				zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
-				for _, idx := range uninstallPendingIdxs {
+				for _, idx := range unenrolls.idxs {
 					setError(idx, err)
 				}
 			}
@@ -1040,22 +1011,49 @@ func beforeRFC3339(a, b string) bool {
 	return ta.Before(tb)
 }
 
+// transitionAcks collects the acks of one pending-uninstall transition type
+// (UNENROLL or REENROLL) in an ack request. The newest action (by created_at, not
+// request order) is compared against the episode token (uninstall_transition_at)
+// so a stale or replayed ack cannot flip a newer episode.
+type transitionAcks struct {
+	idxs      []int  // request positions of the acks to apply
+	createdAt string // created_at of the newest action
+	newestIdx int    // request position of that action; the later one on equal created_at
+	// resultFailed records that an ack the agent reported as successful failed
+	// to record its action result. The agent retries only failed items, so the
+	// other half of an unenroll+reenroll pair must then be failed too rather than
+	// acted on as a partial transition.
+	resultFailed bool
+}
+
+func (t *transitionAcks) add(n int, createdAt string) {
+	t.idxs = append(t.idxs, n)
+	if !beforeRFC3339(createdAt, t.createdAt) {
+		t.createdAt, t.newestIdx = createdAt, n
+	}
+}
+
+// eligible reports whether the newest action supersedes the episode token.
+func (t *transitionAcks) eligible(token string) bool {
+	return len(t.idxs) > 0 && supersedes(t.createdAt, token)
+}
+
 // reenrollWinsBatch reports whether REENROLL is the transition to apply. When
 // both an eligible UNENROLL and REENROLL are present the newer action by
 // created_at wins; on equal/missing timestamps the one later in the request wins,
 // comparing the request positions of those newest actions. When only one is
 // eligible, that one wins.
-func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, latestUnenroll string, latestReenrollIdx, latestUnenrollIdx int) bool {
-	if !reenrollEligible {
+func reenrollWinsBatch(reenrolls, unenrolls *transitionAcks, token string) bool {
+	if !reenrolls.eligible(token) {
 		return false
 	}
-	if !unenrollEligible {
+	if !unenrolls.eligible(token) {
 		return true
 	}
-	if latestReenroll != latestUnenroll {
-		return !beforeRFC3339(latestReenroll, latestUnenroll)
+	if reenrolls.createdAt != unenrolls.createdAt {
+		return !beforeRFC3339(reenrolls.createdAt, unenrolls.createdAt)
 	}
-	return latestReenrollIdx > latestUnenrollIdx
+	return reenrolls.newestIdx > unenrolls.newestIdx
 }
 
 // supersedes reports whether an action created at createdAt supersedes the
