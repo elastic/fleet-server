@@ -521,6 +521,73 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// REENROLL for a pending-uninstall agent undoes the unenroll: it clears
+			// uninstall_pending and uninstall_pending_since so the agent resumes
+			// normal operation. The access key is kept throughout, and the output
+			// keys are re-minted by the check-in missing-key recovery (not here), so
+			// no APIKeyInvalidate call must happen; an unexpected one fails the test.
+			name: "reenroll action clears pending-uninstall state",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				UninstallPending: true,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a REENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The update clears the pending-uninstall state without deactivating
+				// the agent. uninstall_pending_since is explicitly nulled.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":false`) &&
+							strings.Contains(s, `"uninstall_pending_since":null`) &&
+							!strings.Contains(s, `"active"`) &&
+							!strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// REENROLL for an agent that is not pending uninstall is a no-op: there
+			// is no pending-uninstall state to clear, so no Update must happen. An
+			// unexpected Update call would fail the test.
+			name: "reenroll action for a non-pending agent is a no-op",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a REENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update mock: a no-op reenroll must not touch the agent document.
+				return m
+			},
+		},
+		{
 			// UNENROLL from an agent that does NOT advertise UNINSTALL support (no
 			// "uninstallable" flag in local_metadata, e.g. an older agent) keeps the
 			// legacy behavior: invalidate credentials immediately and deactivate the

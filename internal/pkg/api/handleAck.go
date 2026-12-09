@@ -34,6 +34,7 @@ import (
 
 const (
 	TypeUnenroll  = "UNENROLL"
+	TypeReenroll  = "REENROLL"
 	TypeUpgrade   = "UPGRADE"
 	TypeMigrate   = "MIGRATE"
 	TypeUninstall = "UNINSTALL"
@@ -227,6 +228,11 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// actions it accepts while awaiting uninstall; Fleet Server does not filter.)
 	var invalidateIdxs []int
 	var uninstallPendingIdxs []int
+	// reenrollIdxs collects REENROLL acks, which return a pending-uninstall agent
+	// to normal operation (clear the pending-uninstall state so the agent is no
+	// longer awaiting a remote uninstall; the policy is re-sent on the next
+	// check-in because the output API keys were invalidated on unenroll).
+	var reenrollIdxs []int
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -347,6 +353,13 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
 					}
+				case TypeReenroll:
+					// REENROLL undoes an UNENROLL while the agent is still pending
+					// uninstall: clear the pending-uninstall state so the agent
+					// resumes normal operation. The policy is re-sent on the next
+					// check-in (the output API keys were invalidated on unenroll, so
+					// the missing-key recovery forces a policy resend).
+					reenrollIdxs = append(reenrollIdxs, n)
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -388,6 +401,20 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		if err := ack.handleUninstallPending(ctx, zlog, agent); err != nil {
 			zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
 			for _, idx := range uninstallPendingIdxs {
+				setError(idx, err)
+			}
+		}
+	}
+
+	// Process REENROLL acks: clear the pending-uninstall state so the agent
+	// resumes normal operation. Skip this when the same batch also contained a
+	// terminal transition (MIGRATE/UNINSTALL): that takes precedence and has
+	// already invalidated and deactivated the agent, so there is nothing to
+	// re-enroll.
+	if len(reenrollIdxs) > 0 && len(invalidateIdxs) == 0 {
+		if err := ack.handleReenroll(ctx, zlog, agent); err != nil {
+			zlog.Error().Err(err).Msg("handle reenroll event")
+			for _, idx := range reenrollIdxs {
 				setError(idx, err)
 			}
 		}
@@ -825,6 +852,47 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 	}
 
 	zlog.Info().Msg("ack unenroll: agent entered pending-uninstall state, output keys invalidated, access key kept")
+	return nil
+}
+
+// handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to
+// normal operation. It clears the pending-uninstall state (uninstall_pending and
+// uninstall_pending_since) so the agent is no longer awaiting a remote uninstall.
+//
+// It intentionally does not re-mint output API keys here: handleUninstallPending
+// left the output key fields empty while keeping PermissionsHash, so the check-in
+// missing-key recovery forces a policy resend that regenerates the keys. Fleet
+// Server keeps the agent's access key throughout the pending-uninstall state, so
+// no access-key change is needed either.
+func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
+	defer span.End()
+
+	// A REENROLL for an agent that is not pending uninstall is a no-op: there is
+	// no pending-uninstall state to clear. A redelivered/retried REENROLL ack also
+	// lands here with UninstallPending already false.
+	if !agent.UninstallPending {
+		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to clear")
+		return nil
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	doc := bulk.UpdateFields{
+		dl.FieldUninstallPending:      false,
+		dl.FieldUninstallPendingSince: nil,
+		dl.FieldUpdatedAt:             now,
+	}
+
+	body, err := doc.Marshal()
+	if err != nil {
+		return fmt.Errorf("handleReenroll marshal: %w", err)
+	}
+
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+		return fmt.Errorf("handleReenroll update: %w", err)
+	}
+
+	zlog.Info().Msg("ack reenroll: agent left pending-uninstall state and resumed normal operation")
 	return nil
 }
 
