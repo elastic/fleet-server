@@ -25,7 +25,8 @@ type mockMonitor struct {
 
 func (m *mockMonitor) Output() <-chan []es.HitT {
 	args := m.Called()
-	return args.Get(0).(<-chan []es.HitT)
+	ch, _ := args.Get(0).(<-chan []es.HitT)
+	return ch
 }
 
 func (m *mockMonitor) Run(ctx context.Context) error {
@@ -35,7 +36,8 @@ func (m *mockMonitor) Run(ctx context.Context) error {
 
 func (m *mockMonitor) GetCheckpoint() sqn.SeqNo {
 	args := m.Called()
-	return args.Get(0).(sqn.SeqNo)
+	seqNo, _ := args.Get(0).(sqn.SeqNo)
+	return seqNo
 }
 
 func (s Sub) receiveActions() []model.Action {
@@ -345,72 +347,6 @@ func Test_Dispatcher_Run(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-func Test_offsetStartTime(t *testing.T) {
-	tests := []struct {
-		name   string
-		start  string
-		end    string
-		dur    int64
-		i      int
-		total  int
-		result string
-	}{{
-		name:   "no start",
-		result: "",
-	}, {
-		name:   "first agent",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		i:      0,
-		total:  10,
-		result: "2022-01-02T12:00:00Z",
-	}, {
-		name:   "mid agent no dur",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		i:      4,
-		total:  10,
-		result: "2022-01-02T12:00:00Z",
-	}, {
-		name:   "last agent no dur",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		i:      9,
-		total:  10,
-		result: "2022-01-02T12:00:00Z",
-	}, {
-		name:   "first agent 10m dur",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		dur:    600,
-		i:      0,
-		total:  10,
-		result: "2022-01-02T12:00:00Z",
-	}, {
-		name:   "mid agent 10m dur",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		dur:    600,
-		i:      4,
-		total:  10,
-		result: "2022-01-02T12:04:00Z",
-	}, {
-		name:   "last agent 10m dur",
-		start:  "2022-01-02T12:00:00Z",
-		end:    "2022-01-02T13:00:00Z",
-		dur:    600,
-		i:      9,
-		total:  10,
-		result: "2022-01-02T12:09:00Z",
-	}}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := offsetStartTime(context.Background(), tt.start, tt.dur, tt.i, tt.total)
-			assert.Equal(t, tt.result, r)
-		})
-	}
-=======
 func TestDispatcherWaitsOnlyForConnectedAgents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sub := Sub{agentID: "connected", ch: make(chan []model.Action, 1)}
@@ -431,5 +367,4 @@ func TestDispatcherWaitsOnlyForConnectedAgents(t *testing.T) {
 		actions := sub.receiveActions()
 		assert.Len(t, actions, 1)
 	})
->>>>>>> c8e2b01 (Dispatch actions only to agents connected to each instance (#8391))
 }

@@ -118,16 +118,6 @@ func ClonePolicyData(d *PolicyData) *PolicyData {
 	return res
 }
 
-<<<<<<< HEAD
-=======
-func (a *Agent) ComputeTagsHash() (string, error) {
-	tags := str.MakeSet(a.Tags...).ToSlice()
-	if len(tags) == 0 {
-		return "", nil
-	}
-	return smap.Map{"tags": tags}.Hash()
-}
-
 // ActionRollout builds per-agent actions for an Action across its rollout window.
 type ActionRollout struct {
 	action   Action
@@ -171,23 +161,6 @@ func (r ActionRollout) ForAgent(i int) (Action, error) {
 	return a, nil
 }
 
-func cloneOTelService(s *Service) *Service {
-	var clone Service
-	clone.Extensions = slices.Clone(s.Extensions)
-	if len(s.Pipelines) > 0 {
-		clone.Pipelines = make(map[string]*PipelinesItem)
-		for id, pipeline := range s.Pipelines {
-			clone.Pipelines[id] = &PipelinesItem{
-				Exporters:  slices.Clone(pipeline.Exporters),
-				Processors: slices.Clone(pipeline.Processors),
-				Receivers:  slices.Clone(pipeline.Receivers),
-			}
-		}
-	}
-	return &clone
-}
-
->>>>>>> c8e2b01 (Dispatch actions only to agents connected to each instance (#8391))
 // deepCloneMapAny recursively deep-clones a map[string]any. This is required
 // for output configs because secret.ProcessOutputSecret/setSecretPath
 // mutates nested map entries in-place.

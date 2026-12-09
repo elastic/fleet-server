@@ -117,27 +117,17 @@ func (d *Dispatcher) process(ctx context.Context, hits []es.HitT) {
 			zerolog.Ctx(ctx).Error().Err(err).Msg("Failed to unmarshal action document")
 			break
 		}
-<<<<<<< HEAD
-		numAgents := len(action.Agents)
-=======
-
-		if err := secret.ReplaceActionSecrets(ctx, &action, d.bulker); err != nil {
-			zerolog.Ctx(ctx).Error().Err(err).Msg("Failed to replace secrets in action document")
-			break
-		}
-
 		rollout, err := model.NewActionRollout(action)
 		if err != nil {
-			zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, action.ActionID).Msg("unable to parse start_time string")
+			zerolog.Ctx(ctx).Error().Err(err).Str(logger.ActionID, action.ActionID).Msg("unable to parse start_time string")
 		}
->>>>>>> c8e2b01 (Dispatch actions only to agents connected to each instance (#8391))
 		for i, agentID := range action.Agents {
 			if _, ok := d.getSub(agentID); !ok {
 				continue
 			}
 			agentAction, err := rollout.ForAgent(i)
 			if err != nil {
-				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, action.ActionID).Str(ecs.AgentID, agentID).Msg("unable to build action for agent")
+				zerolog.Ctx(ctx).Error().Err(err).Str(logger.ActionID, action.ActionID).Str(logger.AgentID, agentID).Msg("unable to build action for agent")
 				continue
 			}
 			agentActions[agentID] = append(agentActions[agentID], agentAction)
