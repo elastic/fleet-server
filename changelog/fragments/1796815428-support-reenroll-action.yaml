@@ -7,10 +7,12 @@ description: |
   valid action during checkin and carries no data. When a pending-uninstall
   agent (unenrolled as the first step of a remote uninstall) acknowledges a
   REENROLL action, Fleet Server clears the pending-uninstall state so the agent
-  returns to normal operation. The policy is re-sent on the next checkin because
-  the agent's output API keys were invalidated on unenroll, triggering the
-  missing-key recovery that regenerates them. This lets an operator undo an
-  accidental unenroll instead of it being terminal.
+  returns to normal operation and marks it for a forced policy resend. The next
+  checkin re-sends the current policy regardless of the agent's reported revision
+  or output type, and the marker is cleared once the agent acknowledges the
+  re-sent policy. The resend also regenerates the Elasticsearch output API keys
+  that were invalidated on unenroll. This lets an operator undo an accidental
+  unenroll instead of it being terminal.
 
 component: fleet-server
 
