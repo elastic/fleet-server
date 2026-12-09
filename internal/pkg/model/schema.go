@@ -252,6 +252,9 @@ type Agent struct {
 	// Date/time set by Fleet Server (server time) when the agent entered the pending-uninstall state (uninstall_pending flipped to true). Cleared when uninstall_pending is cleared (on the UNINSTALL acknowledgement or on re-enrollment).
 	UninstallPendingSince string `json:"uninstall_pending_since,omitempty"`
 
+	// created_at of the UNENROLL or REENROLL action that last changed the agent's pending-uninstall state. Monotonically increasing: Fleet Server ignores an UNENROLL or REENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode.
+	UninstallTransitionAt string `json:"uninstall_transition_at,omitempty"`
+
 	// Date/time the Elastic Agent completed a remote UNINSTALL, set by Fleet Server (using server time) when the UNINSTALL action is acknowledged. Distinguishes an uninstalled agent from a plain unenrolled one.
 	UninstalledAt string `json:"uninstalled_at,omitempty"`
 

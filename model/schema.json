@@ -628,6 +628,11 @@
           "description": "Set by Fleet Server when an agent returns to normal operation via a REENROLL acknowledgement, forcing the next check-in to re-send the current policy regardless of the agent's reported revision or output keys (an agent with only Logstash/Kafka outputs has no Elasticsearch output key to trigger the resend otherwise). Cleared once the policy is sent.",
           "type": "boolean"
         },
+        "uninstall_transition_at": {
+          "description": "created_at of the UNENROLL or REENROLL action that last changed the agent's pending-uninstall state. Monotonically increasing: Fleet Server ignores an UNENROLL or REENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode.",
+          "type": "string",
+          "format": "date-time"
+        },
         "unenrollment_started_at": {
           "description": "Date/time the Elastic Agent unenrolled started",
           "type": "string",

@@ -601,6 +601,8 @@ func TestHandleAckEvents(t *testing.T) {
 				AccessAPIKeyID:        "access-key-id",
 				UninstallPending:      true,
 				UninstallPendingSince: "2026-12-09T10:00:00Z",
+				// Episode token: the opening UNENROLL action's created_at.
+				UninstallTransitionAt: "2026-12-09T10:00:00Z",
 			},
 			events: []AckRequest_Events_Item{{
 				json.RawMessage(`{
@@ -616,6 +618,38 @@ func TestHandleAckEvents(t *testing.T) {
 					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale reenroll must not touch the agent document.
+				return m
+			},
+		},
+		{
+			// A stale UNENROLL replay arriving after a REENROLL (the agent already
+			// left pending uninstall) must NOT re-open a new episode and invalidate
+			// the freshly minted output keys. The episode token (set by the earlier
+			// REENROLL) is newer than this UNENROLL action, so it is ignored. No
+			// Update must run; an unexpected Update call fails the test.
+			name: "stale unenroll replay after reenroll is ignored",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:        "access-key-id",
+				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:      false,
+				UninstallTransitionAt: "2026-12-09T10:00:00Z", // set by the prior REENROLL
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a stale UNENROLL action created before the last transition
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update mock: a stale unenroll replay must not touch the agent.
 				return m
 			},
 		},

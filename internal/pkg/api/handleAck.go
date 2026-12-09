@@ -233,10 +233,14 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// longer awaiting a remote uninstall; the policy is re-sent on the next
 	// check-in because the output API keys were invalidated on unenroll).
 	var reenrollIdxs []int
-	// lastReenrollCreatedAt is the created_at of the latest REENROLL action acked
-	// in this request, used to ignore a stale replay that predates the current
-	// pending-uninstall episode.
-	var lastReenrollCreatedAt string
+	// latestUnenrollCreatedAt and latestReenrollCreatedAt hold the created_at of
+	// the newest UNENROLL (pending) and REENROLL action acked in this request. The
+	// newest action of each type (by created_at, not request order) decides the
+	// agent's final pending-uninstall state, and each is compared against the
+	// persisted episode token (uninstall_transition_at) so a stale/replayed ack
+	// cannot flip a newer episode.
+	var latestUnenrollCreatedAt string
+	var latestReenrollCreatedAt string
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -354,6 +358,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// on unenroll.
 					if agentSupportsUninstall(log, agent) {
 						uninstallPendingIdxs = append(uninstallPendingIdxs, n)
+						latestUnenrollCreatedAt = laterRFC3339(latestUnenrollCreatedAt, action.Timestamp)
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
 					}
@@ -364,7 +369,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// check-in (the output API keys were invalidated on unenroll, so
 					// the missing-key recovery forces a policy resend).
 					reenrollIdxs = append(reenrollIdxs, n)
-					lastReenrollCreatedAt = action.Timestamp
+					latestReenrollCreatedAt = laterRFC3339(latestReenrollCreatedAt, action.Timestamp)
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -400,27 +405,27 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// Process the non-terminal UNENROLL (enter pending-uninstall) and REENROLL
 	// (leave pending-uninstall) acks. Both set opposite agent states, so when a
 	// single request carries both, the one that appears later in the request wins
-	// (the agent applies them in order, and only its final state matters). The
-	// index slices are appended in request order, so the last element of each is
-	// its latest occurrence.
+	// (the agent applies them in order, and only its final state matters). Each
+	// handler is passed the newest action of its type by created_at (not request
+	// order), so a batch containing a valid ack and a stale retry still acts on the
+	// valid one, and the handler compares it against the persisted episode token
+	// (uninstall_transition_at) to ignore stale/replayed acks across requests.
 	//
 	// Skip both when the same batch also contained a terminal transition
 	// (MIGRATE/UNINSTALL): that takes precedence and already invalidated and
 	// deactivated the agent, so changing the pending-uninstall state here would
 	// leave an inactive agent in an inconsistent state.
 	if len(invalidateIdxs) == 0 {
-		lastPending := lastIndex(uninstallPendingIdxs)
-		lastReenroll := lastIndex(reenrollIdxs)
 		switch {
-		case lastReenroll > lastPending:
-			if err := ack.handleReenroll(ctx, zlog, agent, lastReenrollCreatedAt); err != nil {
+		case lastIndex(reenrollIdxs) > lastIndex(uninstallPendingIdxs):
+			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
 				for _, idx := range reenrollIdxs {
 					setError(idx, err)
 				}
 			}
-		case lastPending >= 0:
-			if err := ack.handleUninstallPending(ctx, zlog, agent); err != nil {
+		case len(uninstallPendingIdxs) > 0:
+			if err := ack.handleUninstallPending(ctx, zlog, agent, latestUnenrollCreatedAt); err != nil {
 				zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
 				for _, idx := range uninstallPendingIdxs {
 					setError(idx, err)
@@ -787,9 +792,23 @@ func agentSupportsUninstall(zlog zerolog.Logger, agent *model.Agent) bool {
 // invalidate the agent's output API keys (for example Elasticsearch) so the
 // unenrolled agent immediately stops shipping data. The access key and the
 // agent's active state are removed when the UNINSTALL is acked (handleUnenroll).
-func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, unenrollCreatedAt string) error {
 	span, ctx := apm.StartSpan(ctx, "ackUninstallPending", "process")
 	defer span.End()
+
+	// Ignore a stale replay: an UNENROLL whose action was created at or before the
+	// last applied transition belongs to an episode the agent has already left
+	// (for example a duplicate UNENROLL ack arriving after a REENROLL). Acting on
+	// it would re-enter pending uninstall and invalidate the freshly minted output
+	// keys. An empty token (never transitioned) or an UNENROLL that failed to
+	// persist leaves the token unchanged, so a genuine retry still applies.
+	if !beforeRFC3339(agent.UninstallTransitionAt, unenrollCreatedAt) && agent.UninstallTransitionAt != "" {
+		zlog.Info().
+			Str("unenroll_created_at", unenrollCreatedAt).
+			Str("uninstall_transition_at", agent.UninstallTransitionAt).
+			Msg("ack unenroll (pending uninstall): action does not supersede the last transition, ignoring stale replay")
+		return nil
+	}
 
 	// Invalidate the output API keys (but not the access key) so the agent stops
 	// shipping data to its outputs once it has been unenrolled.
@@ -837,6 +856,12 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 		dl.FieldUninstallPending: true,
 		dl.FieldUpdatedAt:        now,
 	}
+	// Advance the episode token to this UNENROLL action's created_at so a later
+	// REENROLL is accepted only if it was created after this unenroll, and a
+	// replay of an earlier transition is ignored.
+	if unenrollCreatedAt != "" {
+		doc[dl.FieldUninstallTransitionAt] = unenrollCreatedAt
+	}
 	// Only stamp uninstall_pending_since when the agent first enters the state, so
 	// the timestamp records when it became pending rather than the latest
 	// acknowledgement. A redelivered or retried UNENROLL ack still authenticates
@@ -873,6 +898,30 @@ func lastIndex(idxs []int) int {
 	return idxs[len(idxs)-1]
 }
 
+// beforeRFC3339 reports whether RFC3339 timestamp a is strictly before b. An
+// empty or unparseable timestamp is treated as the earliest possible value, so a
+// present, parseable time is never considered before a missing one.
+func beforeRFC3339(a, b string) bool {
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	if errB != nil {
+		return false
+	}
+	if errA != nil {
+		return true
+	}
+	return ta.Before(tb)
+}
+
+// laterRFC3339 returns the later of two RFC3339 timestamps, treating an empty or
+// unparseable value as the earliest.
+func laterRFC3339(a, b string) string {
+	if beforeRFC3339(a, b) {
+		return b
+	}
+	return a
+}
+
 // handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to
 // normal operation. It clears the pending-uninstall state (uninstall_pending and
 // uninstall_pending_since) so the agent is no longer awaiting a remote uninstall.
@@ -894,22 +943,19 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		return nil
 	}
 
-	// Guard against a stale replay reversing a newer pending-uninstall episode.
-	// The agent may have been unenrolled, re-enrolled, and unenrolled again; a
-	// delayed retry of the first REENROLL ack must not clear the second episode.
-	// Only clear when this REENROLL was created at or after the agent entered the
-	// current episode (uninstall_pending_since). A REENROLL that predates it
-	// reverses an older episode and is ignored.
-	if agent.UninstallPendingSince != "" && reenrollCreatedAt != "" {
-		since, errSince := time.Parse(time.RFC3339, agent.UninstallPendingSince)
-		created, errCreated := time.Parse(time.RFC3339, reenrollCreatedAt)
-		if errSince == nil && errCreated == nil && created.Before(since) {
-			zlog.Info().
-				Str("reenroll_created_at", reenrollCreatedAt).
-				Str("uninstall_pending_since", agent.UninstallPendingSince).
-				Msg("ack reenroll: action predates the current pending-uninstall episode, ignoring stale replay")
-			return nil
-		}
+	// Ignore a stale replay reversing a newer episode. The agent may have been
+	// unenrolled, re-enrolled, and unenrolled again; a REENROLL whose action was
+	// created at or before the last applied transition (uninstall_transition_at,
+	// the opening UNENROLL action's created_at) belongs to an already-reversed
+	// episode and must not clear the current one. Comparing against the opening
+	// action's created_at — not the time its ack was processed — keeps a valid
+	// REENROLL issued while the unenroll ack was still in flight.
+	if !beforeRFC3339(agent.UninstallTransitionAt, reenrollCreatedAt) && agent.UninstallTransitionAt != "" {
+		zlog.Info().
+			Str("reenroll_created_at", reenrollCreatedAt).
+			Str("uninstall_transition_at", agent.UninstallTransitionAt).
+			Msg("ack reenroll: action does not supersede the last transition, ignoring stale replay")
+		return nil
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -922,6 +968,11 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		// (Logstash/Kafka) have no Elasticsearch key to otherwise trigger a resend.
 		dl.FieldPolicyResend: true,
 		dl.FieldUpdatedAt:    now,
+	}
+	// Advance the episode token so a replay of this (or an earlier) REENROLL, or a
+	// stale UNENROLL from the reversed episode, is ignored.
+	if reenrollCreatedAt != "" {
+		doc[dl.FieldUninstallTransitionAt] = reenrollCreatedAt
 	}
 
 	body, err := doc.Marshal()
