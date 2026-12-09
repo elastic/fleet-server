@@ -650,14 +650,10 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 				}
 				actions = append(actions, *actionResp)
 				agentUpdate = update
-				// Clear the resend marker now that the policy has been sent, so the
-				// forced resend happens only once.
-				if agent.PolicyResend {
-					if agentUpdate == nil {
-						agentUpdate = bulk.UpdateFields{}
-					}
-					agentUpdate[dl.FieldPolicyResend] = false
-				}
+				// The policy_resend marker is deliberately NOT cleared here: if this
+				// response is lost the agent never applies the policy, so the marker
+				// must survive to force the resend again. It is cleared when the agent
+				// acknowledges the policy change (handlePolicyChange).
 				break LOOP
 			case <-longPoll.C:
 				zlog.Trace().Msg("fire long poll")

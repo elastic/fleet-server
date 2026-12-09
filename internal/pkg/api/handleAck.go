@@ -553,6 +553,24 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 		return err
 	}
 
+	// Clear the resend marker once the agent acknowledges a policy change that
+	// advanced its revision (the `found` guard above requires rev > current). This
+	// confirms the agent received and applied the (re-sent) policy, so the forced
+	// resend is no longer needed. Clearing it only on this forward-progress ack —
+	// not when the policy was sent — keeps the marker in place if the check-in
+	// response is lost, and an older policy acknowledgement (rev <= current) does
+	// not reach here, so it cannot clear the marker prematurely.
+	if agent.PolicyResend {
+		body := bulk.UpdateFields{dl.FieldPolicyResend: false}
+		data, err := body.Marshal()
+		if err != nil {
+			return fmt.Errorf("handlePolicyChange marshal policy_resend: %w", err)
+		}
+		if err := ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, data, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+			return fmt.Errorf("handlePolicyChange clear policy_resend: %w", err)
+		}
+	}
+
 	return nil
 }
 

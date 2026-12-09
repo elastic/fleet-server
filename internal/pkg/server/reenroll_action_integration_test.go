@@ -84,10 +84,13 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 
 	t.Log("Checkin again; the re-enrolled agent receives its policy with a fresh Elasticsearch output key")
 	// CheckinWithBodyToken asserts the POLICY_CHANGE carries a non-empty default
-	// output api_key, i.e. the key invalidated on unenroll was regenerated.
-	_, _, _ = CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE", uninstallableCheckinBody(reenrollAckToken))
+	// output api_key, i.e. the key invalidated on unenroll was regenerated. The
+	// policy_resend marker is still set at this point: it is cleared only when the
+	// agent acknowledges the policy, so a lost response keeps forcing the resend.
+	_, policyActionID, _ := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE", uninstallableCheckinBody(reenrollAckToken))
 
-	t.Log("Verify the policy_resend marker was cleared once the policy was sent")
+	t.Log("Ack the policy; Fleet Server clears the resend marker once the agent confirms it applied the re-sent policy")
+	AgentAck(t, ctx, srv, policyActionID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentPolicyResendCleared(t, ctx, srv, resp.Item.Id)
 }
 
@@ -112,7 +115,7 @@ func AssertAgentReenrolled(t *testing.T, ctx context.Context, srv *tserver, agen
 }
 
 // AssertAgentPolicyResendCleared asserts the policy_resend marker has been
-// cleared, which happens once the forced policy resend has been delivered.
+// cleared, which happens once the agent acknowledges the re-sent policy.
 func AssertAgentPolicyResendCleared(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
 	t.Helper()
 
