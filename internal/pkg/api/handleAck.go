@@ -239,9 +239,12 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// newest action of each type (by created_at, not request order) decides the
 	// agent's final pending-uninstall state, and each is compared against the
 	// persisted episode token (uninstall_transition_at) so a stale/replayed ack
-	// cannot flip a newer episode.
+	// cannot flip a newer episode. latestUnenrollIdx and latestReenrollIdx hold
+	// the request position of those newest actions (the later one on equal
+	// created_at), used to break a tie between the two types.
 	var latestUnenrollCreatedAt string
 	var latestReenrollCreatedAt string
+	latestUnenrollIdx, latestReenrollIdx := -1, -1
 	// unenrollResultFailed/reenrollResultFailed record that one half of an
 	// unenroll+reenroll pair that the agent reported as successful failed to record
 	// its action result. The agent retries only failed items, so if the pair is
@@ -379,7 +382,9 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// on unenroll.
 					if agentSupportsUninstall(log, agent) {
 						uninstallPendingIdxs = append(uninstallPendingIdxs, n)
-						latestUnenrollCreatedAt = laterRFC3339(latestUnenrollCreatedAt, action.Timestamp)
+						if !beforeRFC3339(action.Timestamp, latestUnenrollCreatedAt) {
+							latestUnenrollCreatedAt, latestUnenrollIdx = action.Timestamp, n
+						}
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
 					}
@@ -389,7 +394,9 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// resumes normal operation, and set the policy_resend marker so
 					// the next check-in re-sends the policy (see handleReenroll).
 					reenrollIdxs = append(reenrollIdxs, n)
-					latestReenrollCreatedAt = laterRFC3339(latestReenrollCreatedAt, action.Timestamp)
+					if !beforeRFC3339(action.Timestamp, latestReenrollCreatedAt) {
+						latestReenrollCreatedAt, latestReenrollIdx = action.Timestamp, n
+					}
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -454,7 +461,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 			for _, idx := range uninstallPendingIdxs {
 				setError(idx, err)
 			}
-		case reenrollWinsBatch(reenrollEligible, unenrollEligible, latestReenrollCreatedAt, latestUnenrollCreatedAt, reenrollIdxs, uninstallPendingIdxs):
+		case reenrollWinsBatch(reenrollEligible, unenrollEligible, latestReenrollCreatedAt, latestUnenrollCreatedAt, latestReenrollIdx, latestUnenrollIdx):
 			// An eligible UNENROLL in the same batch (a complete
 			// unenroll-then-reenroll pair) means the agent stopped its components,
 			// so the policy is re-sent even if the REENROLL carries no created_at.
@@ -1018,15 +1025,6 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 	return nil
 }
 
-// lastIndex returns the last element of idxs (its latest occurrence in request
-// order), or -1 when idxs is empty.
-func lastIndex(idxs []int) int {
-	if len(idxs) == 0 {
-		return -1
-	}
-	return idxs[len(idxs)-1]
-}
-
 // beforeRFC3339 reports whether RFC3339 timestamp a is strictly before b. An
 // empty or unparseable timestamp is treated as the earliest possible value, so a
 // present, parseable time is never considered before a missing one.
@@ -1042,20 +1040,12 @@ func beforeRFC3339(a, b string) bool {
 	return ta.Before(tb)
 }
 
-// laterRFC3339 returns the later of two RFC3339 timestamps, treating an empty or
-// unparseable value as the earliest.
-func laterRFC3339(a, b string) string {
-	if beforeRFC3339(a, b) {
-		return b
-	}
-	return a
-}
-
 // reenrollWinsBatch reports whether REENROLL is the transition to apply. When
 // both an eligible UNENROLL and REENROLL are present the newer action by
-// created_at wins, with request order as a tiebreak for equal/missing timestamps;
-// when only one is eligible, that one wins.
-func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, latestUnenroll string, reenrollIdxs, unenrollIdxs []int) bool {
+// created_at wins; on equal/missing timestamps the one later in the request wins,
+// comparing the request positions of those newest actions. When only one is
+// eligible, that one wins.
+func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, latestUnenroll string, latestReenrollIdx, latestUnenrollIdx int) bool {
 	if !reenrollEligible {
 		return false
 	}
@@ -1065,7 +1055,7 @@ func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, 
 	if latestReenroll != latestUnenroll {
 		return !beforeRFC3339(latestReenroll, latestUnenroll)
 	}
-	return lastIndex(reenrollIdxs) > lastIndex(unenrollIdxs)
+	return latestReenrollIdx > latestUnenrollIdx
 }
 
 // supersedes reports whether an action created at createdAt supersedes the

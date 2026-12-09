@@ -60,19 +60,19 @@ func TestReenrollWinsBatch(t *testing.T) {
 		name                               string
 		reenrollEligible, unenrollEligible bool
 		latestReenroll, latestUnenroll     string
-		reenrollIdxs, unenrollIdxs         []int
+		reenrollIdx, unenrollIdx           int
 		want                               bool
 	}{
-		{name: "reenroll not eligible", reenrollEligible: false, unenrollEligible: true, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: false},
-		{name: "only reenroll eligible", reenrollEligible: true, unenrollEligible: false, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: true},
-		{name: "newer reenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: later, latestUnenroll: earlier, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: true},
-		{name: "newer unenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: later, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: false},
-		{name: "equal timestamps fall back to request order (reenroll last)", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: earlier, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: true},
-		{name: "missing timestamps fall back to request order (unenroll last)", reenrollEligible: true, unenrollEligible: true, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: false},
+		{name: "reenroll not eligible", reenrollEligible: false, unenrollEligible: true, reenrollIdx: 1, unenrollIdx: 0, want: false},
+		{name: "only reenroll eligible", reenrollEligible: true, unenrollEligible: false, reenrollIdx: 0, unenrollIdx: 1, want: true},
+		{name: "newer reenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: later, latestUnenroll: earlier, reenrollIdx: 0, unenrollIdx: 1, want: true},
+		{name: "newer unenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: later, reenrollIdx: 1, unenrollIdx: 0, want: false},
+		{name: "equal timestamps fall back to request order (reenroll last)", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: earlier, reenrollIdx: 1, unenrollIdx: 0, want: true},
+		{name: "missing timestamps fall back to request order (unenroll last)", reenrollEligible: true, unenrollEligible: true, reenrollIdx: 0, unenrollIdx: 1, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := reenrollWinsBatch(tc.reenrollEligible, tc.unenrollEligible, tc.latestReenroll, tc.latestUnenroll, tc.reenrollIdxs, tc.unenrollIdxs)
+			got := reenrollWinsBatch(tc.reenrollEligible, tc.unenrollEligible, tc.latestReenroll, tc.latestUnenroll, tc.reenrollIdx, tc.unenrollIdx)
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -986,6 +986,49 @@ func TestHandleAckEvents(t *testing.T) {
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The UNENROLL wins: the agent enters pending uninstall and the token
 				// advances to the UNENROLL action's created_at.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
+							!strings.Contains(s, `"policy_resend"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The newest REENROLL and the UNENROLL share a created_at, and the
+			// UNENROLL comes after that REENROLL in the request. An older REENROLL
+			// placed last must not decide the tie: the UNENROLL wins.
+			name: "older reenroll later in the batch does not break a created_at tie",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REENROLL, tied created_at
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL, tied created_at
+				{json.RawMessage(`{"action_id": "3b12dcd8-bde0-4045-92dc-c4b27668d739"}`)}, // older REENROLL
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "3b12dcd8-bde0-4045-92dc-c4b27668d739")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"3b12dcd8-bde0-4045-92dc-c4b27668d739","type":"REENROLL","@timestamp":"2026-12-09T09:00:00Z"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
