@@ -43,7 +43,7 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 	b.ReportAllocs()
 
 	for n := 0; n < b.N; n++ {
-		makeUpdatePolicyBody(policyID, newRev, false)
+		makeUpdatePolicyBody(policyID, newRev, false, "")
 	}
 }
 
@@ -59,7 +59,7 @@ func TestMakeUpdatePolicyBody(t *testing.T) {
 	const newRev = 2
 
 	t.Run("valid JSON without clearing policy_resend", func(t *testing.T) {
-		data := makeUpdatePolicyBody(policyID, newRev, false)
+		data := makeUpdatePolicyBody(policyID, newRev, false, "")
 
 		var i any
 		if err := json.Unmarshal(data, &i); err != nil {
@@ -70,15 +70,42 @@ func TestMakeUpdatePolicyBody(t *testing.T) {
 		}
 	})
 
-	t.Run("clears policy_resend in the same update", func(t *testing.T) {
-		data := makeUpdatePolicyBody(policyID, newRev, true)
+	t.Run("clears policy_resend unconditionally without an episode token", func(t *testing.T) {
+		data := makeUpdatePolicyBody(policyID, newRev, true, "")
 
 		var i any
 		if err := json.Unmarshal(data, &i); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), "policy_resend = false") {
+		s := string(data)
+		if !strings.Contains(s, "policy_resend = false") {
 			t.Fatalf("expected the script to clear policy_resend: %s", data)
+		}
+		if strings.Contains(s, "transitionAt") {
+			t.Fatalf("did not expect an episode guard without a token: %s", data)
+		}
+	})
+
+	t.Run("guards the policy_resend clear with the episode token", func(t *testing.T) {
+		const transitionAt = "2026-12-09T10:00:00Z"
+		data := makeUpdatePolicyBody(policyID, newRev, true, transitionAt)
+
+		var i any
+		if err := json.Unmarshal(data, &i); err != nil {
+			t.Fatal(err)
+		}
+		s := string(data)
+		// The clear is conditional on the stored episode token still matching, so
+		// an ack validated against an older episode cannot clear a newer episode's
+		// marker.
+		if !strings.Contains(s, "uninstall_transition_at == params.transitionAt") {
+			t.Fatalf("expected the clear to be guarded by the episode token: %s", data)
+		}
+		if !strings.Contains(s, "policy_resend = false") {
+			t.Fatalf("expected the script to clear policy_resend: %s", data)
+		}
+		if !strings.Contains(s, `"transitionAt":"`+transitionAt+`"`) {
+			t.Fatalf("expected the transitionAt param: %s", data)
 		}
 	})
 }
@@ -960,9 +987,15 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
+				// The revision does not advance, so the marker is cleared on its own,
+				// but the clear is guarded by the episode token so it cannot clear a
+				// newer episode's marker.
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
-						return strings.Contains(string(body), `"policy_resend":false`)
+						s := string(body)
+						return strings.Contains(s, "policy_resend = false") &&
+							strings.Contains(s, "uninstall_transition_at == params.transitionAt") &&
+							strings.Contains(s, `"transitionAt":"2026-12-09T10:00:00Z"`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},

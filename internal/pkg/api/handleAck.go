@@ -596,7 +596,7 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 		// one). There is no revision write to piggyback on, so clear the marker on
 		// its own when the agent confirmed it is current.
 		if clearPolicyResend {
-			if err := ack.clearPolicyResend(ctx, zlog, agent.Id); err != nil {
+			if err := ack.clearPolicyResend(ctx, zlog, agent); err != nil {
 				return err
 			}
 		}
@@ -620,9 +620,8 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	// Clear the resend marker in the same update that advances the revision, so a
 	// failure cannot leave the revision moved on while the marker stays set.
 	err := ack.updateAgentDoc(ctx, zlog,
-		agent.Id,
+		agent,
 		currRev,
-		agent.PolicyID,
 		clearPolicyResend)
 	if err != nil {
 		return err
@@ -634,13 +633,39 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 // clearPolicyResend clears the policy_resend marker on its own, used when the
 // agent acknowledges the re-sent policy without advancing its revision (so there
 // is no revision update to clear it atomically with).
-func (ack *AckT) clearPolicyResend(ctx context.Context, zlog zerolog.Logger, agentID string) error {
-	body := bulk.UpdateFields{dl.FieldPolicyResend: false}
-	data, err := body.Marshal()
-	if err != nil {
-		return fmt.Errorf("clearPolicyResend marshal: %w", err)
+//
+// The clear is guarded by the agent's episode token (uninstall_transition_at)
+// read from the snapshot this ack was validated against. When it is non-empty
+// the marker is cleared with a conditional script that only acts if the stored
+// token still matches, so an ack validated against an older episode cannot clear
+// the policy_resend of a newer episode that opened in the meantime.
+func (ack *AckT) clearPolicyResend(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+	transitionAt := agent.UninstallTransitionAt
+	var data []byte
+	if transitionAt != "" {
+		var src bytes.Buffer
+		src.WriteString(`if (ctx._source.`)
+		src.WriteString(dl.FieldUninstallTransitionAt)
+		src.WriteString(` == params.transitionAt) {ctx._source.`)
+		src.WriteString(dl.FieldPolicyResend)
+		src.WriteString(` = false;} else {ctx.op = \"noop\";}`)
+
+		var buf bytes.Buffer
+		buf.WriteString(`{"script":{"lang":"painless","source":"`)
+		buf.Write(src.Bytes())
+		buf.WriteString(`","params": {"transitionAt":"`)
+		buf.WriteString(transitionAt)
+		buf.WriteString(`"}}}`)
+		data = buf.Bytes()
+	} else {
+		body := bulk.UpdateFields{dl.FieldPolicyResend: false}
+		var err error
+		data, err = body.Marshal()
+		if err != nil {
+			return fmt.Errorf("clearPolicyResend marshal: %w", err)
+		}
 	}
-	if err := ack.bulk.Update(ctx, dl.FleetAgents, agentID, data, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err := ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, data, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("clearPolicyResend update: %w", err)
 	}
 	zlog.Debug().Msg("ack policy: cleared policy_resend marker")
@@ -724,30 +749,30 @@ func updateAPIKey(ctx context.Context,
 
 func (ack *AckT) updateAgentDoc(ctx context.Context,
 	zlog zerolog.Logger,
-	agentID string,
+	agent *model.Agent,
 	currRev int64,
-	policyID string,
 	clearPolicyResend bool,
 ) error {
 	span, ctx := apm.StartSpan(ctx, "updateAgentDoc", "update")
 	defer span.End()
 	body := makeUpdatePolicyBody(
-		policyID,
+		agent.PolicyID,
 		currRev,
 		clearPolicyResend,
+		agent.UninstallTransitionAt,
 	)
 
 	err := ack.bulk.Update(
 		ctx,
 		dl.FleetAgents,
-		agentID,
+		agent.Id,
 		body,
 		bulk.WithRefresh(),
 		bulk.WithRetryOnConflict(3),
 	)
 
 	zlog.Err(err).
-		Str(LogPolicyID, policyID).
+		Str(LogPolicyID, agent.PolicyID).
 		Int64("policyRevision", currRev).
 		Msg("ack policy")
 
@@ -1245,7 +1270,12 @@ func isAgentActive(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, age
 // agent's policy revision. When clearPolicyResend is true it also clears the
 // policy_resend marker in the same update, so a forced REENROLL resend is cleared
 // atomically with the revision change the agent just acknowledged.
-func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool) []byte {
+//
+// transitionAt is the episode token (uninstall_transition_at) this ack was
+// validated against. When it is non-empty the marker is cleared only if the
+// stored token still matches, so an ack validated against an older episode cannot
+// clear the policy_resend of a newer episode that opened in the meantime.
+func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool, transitionAt string) []byte {
 	var src bytes.Buffer
 	src.WriteString(`if (ctx._source.policy_id == params.id) {ctx._source.remove('default_api_key_history');ctx._source.`)
 	src.WriteString(dl.FieldPolicyRevisionIdx)
@@ -1253,14 +1283,22 @@ func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool)
 	src.WriteString(dl.FieldUpdatedAt)
 	src.WriteString(` = params.ts;`)
 	if clearPolicyResend {
-		src.WriteString(`ctx._source.`)
-		src.WriteString(dl.FieldPolicyResend)
-		src.WriteString(` = false;`)
+		if transitionAt != "" {
+			src.WriteString(`if (ctx._source.`)
+			src.WriteString(dl.FieldUninstallTransitionAt)
+			src.WriteString(` == params.transitionAt) {ctx._source.`)
+			src.WriteString(dl.FieldPolicyResend)
+			src.WriteString(` = false;}`)
+		} else {
+			src.WriteString(`ctx._source.`)
+			src.WriteString(dl.FieldPolicyResend)
+			src.WriteString(` = false;`)
+		}
 	}
 	src.WriteString(`} else {ctx.op = \"noop\";}`)
 
 	var buf bytes.Buffer
-	buf.Grow(460)
+	buf.Grow(520)
 
 	//  Not pretty, but fast.
 	buf.WriteString(`{"script":{"lang":"painless","source":"`)
@@ -1271,6 +1309,10 @@ func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool)
 	buf.WriteString(strconv.FormatInt(newRev, 10))
 	buf.WriteString(`,"ts":"`)
 	buf.WriteString(time.Now().UTC().Format(time.RFC3339))
+	if clearPolicyResend && transitionAt != "" {
+		buf.WriteString(`","transitionAt":"`)
+		buf.WriteString(transitionAt)
+	}
 	buf.WriteString(`"}}}`)
 
 	return buf.Bytes()
