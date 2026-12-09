@@ -1076,14 +1076,18 @@ func ackEpisode(actionID string) int64 {
 }
 
 // handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to
-// normal operation. It clears the pending-uninstall state (uninstall_pending and
+// normal operation. It records the REENROLL as the latest transition
+// (uninstall_transition_at) so the UNENROLL episode it cancels cannot be reopened
+// by a late-retried UNENROLL ack, and — when there is pending state to clear —
+// clears the pending-uninstall state (uninstall_pending and
 // uninstall_pending_since) so the agent is no longer awaiting a remote uninstall.
 //
-// It sets the policy_resend marker so the next check-in re-sends the policy
-// regardless of the agent's reported revision or output keys, which regenerates
-// any Elasticsearch output keys that handleUninstallPending invalidated. It does
-// not re-mint output API keys here, and Fleet Server keeps the agent's access key
-// throughout the pending-uninstall state, so no access-key change is needed.
+// In that case it also sets the policy_resend marker so the next check-in
+// re-sends the policy regardless of the agent's reported revision or output keys,
+// which regenerates any Elasticsearch output keys that handleUninstallPending
+// invalidated. It does not re-mint output API keys here, and Fleet Server keeps
+// the agent's access key throughout the pending-uninstall state, so no access-key
+// change is needed.
 //
 // componentsStoppedInBatch is true when the same ack request also carried a valid
 // UNENROLL (a complete unenroll-then-reenroll pair). In that case the agent has
@@ -1094,15 +1098,6 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
 	defer span.End()
 
-	// A standalone REENROLL for an agent that is not pending uninstall is a no-op:
-	// there is no pending-uninstall state to clear and no components were stopped.
-	// A redelivered/retried REENROLL ack also lands here with UninstallPending
-	// already false.
-	if !agent.UninstallPending && !componentsStoppedInBatch {
-		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to clear")
-		return nil
-	}
-
 	// Ignore a stale replay reversing a newer episode. The agent may have been
 	// unenrolled, re-enrolled, and unenrolled again; a REENROLL whose action was
 	// created at or before the last applied transition (uninstall_transition_at,
@@ -1110,7 +1105,7 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 	// episode and must not clear the current one. Comparing against the opening
 	// action's created_at — not the time its ack was processed — keeps a valid
 	// REENROLL issued while the unenroll ack was still in flight.
-	if !beforeRFC3339(agent.UninstallTransitionAt, reenrollCreatedAt) && agent.UninstallTransitionAt != "" {
+	if !supersedes(reenrollCreatedAt, agent.UninstallTransitionAt) {
 		zlog.Info().
 			Str("reenroll_created_at", reenrollCreatedAt).
 			Str("uninstall_transition_at", agent.UninstallTransitionAt).
@@ -1118,22 +1113,43 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		return nil
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
-	doc := bulk.UpdateFields{
-		dl.FieldUninstallPending:      false,
-		dl.FieldUninstallPendingSince: nil,
-		// Force the next check-in to re-send the policy so the agent resumes
-		// applying it. The marker is honored regardless of the agent's reported
-		// revision or output keys, which is required for agents whose only outputs
-		// (Logstash/Kafka) have no Elasticsearch key to otherwise trigger a resend.
-		dl.FieldPolicyResend: true,
-		dl.FieldUpdatedAt:    now,
-	}
-	// Advance the episode token so a replay of this (or an earlier) REENROLL, or a
-	// stale UNENROLL from the reversed episode, is ignored.
-	if reenrollCreatedAt != "" {
+	doc := bulk.UpdateFields{}
+
+	// Record this REENROLL as the latest transition so the UNENROLL episode it
+	// cancels cannot be reopened. This is written even when there is no pending
+	// state to clear: if the opening UNENROLL's state write failed, its ack is
+	// retried after this REENROLL has been acknowledged, and without a recorded
+	// token that older UNENROLL would supersede the empty token and put the agent
+	// back into pending uninstall, blocking policy delivery.
+	recordToken := reenrollCreatedAt != ""
+	if recordToken {
 		doc[dl.FieldUninstallTransitionAt] = reenrollCreatedAt
 	}
+
+	clearPending := agent.UninstallPending || componentsStoppedInBatch
+	if clearPending {
+		// There is pending-uninstall state to clear and/or the agent stopped its
+		// components in this batch: return it to normal operation and force the
+		// next check-in to re-send the policy so it resumes applying it. The
+		// marker is honored regardless of the agent's reported revision or output
+		// keys, which regenerates any Elasticsearch output keys that
+		// handleUninstallPending invalidated and is required for agents whose only
+		// outputs (Logstash/Kafka) have no Elasticsearch key to otherwise trigger
+		// a resend.
+		doc[dl.FieldUninstallPending] = false
+		doc[dl.FieldUninstallPendingSince] = nil
+		doc[dl.FieldPolicyResend] = true
+	}
+
+	if !recordToken && !clearPending {
+		// A standalone REENROLL for an agent that is not pending uninstall and
+		// carrying no created_at (for example a redelivered ack) has nothing to
+		// record and nothing to clear: skip the write entirely.
+		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to record")
+		return nil
+	}
+
+	doc[dl.FieldUpdatedAt] = time.Now().UTC().Format(time.RFC3339)
 
 	body, err := doc.Marshal()
 	if err != nil {
@@ -1144,7 +1160,11 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		return fmt.Errorf("handleReenroll update: %w", err)
 	}
 
-	zlog.Info().Msg("ack reenroll: agent left pending-uninstall state and resumed normal operation")
+	if clearPending {
+		zlog.Info().Msg("ack reenroll: agent left pending-uninstall state and resumed normal operation")
+	} else {
+		zlog.Info().Msg("ack reenroll: recorded episode cancellation for a non-pending agent")
+	}
 	return nil
 }
 
