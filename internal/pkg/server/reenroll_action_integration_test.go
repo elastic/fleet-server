@@ -46,10 +46,18 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	initialActionID := AgentCheckinWithBody(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, uninstallableCheckinBody(""))
 	AgentAck(t, ctx, srv, initialActionID, resp.Item.Id, resp.Item.AccessApiKey)
 
+	// Give the UNENROLL and REENROLL actions distinct, increasing created_at
+	// timestamps so the episode-token (uninstall_transition_at) record-and-compare
+	// path is exercised: the REENROLL must be created after the UNENROLL to be
+	// accepted as its reversal.
+	unenrollTS := time.Now().UTC().Format(time.RFC3339)
+	reenrollTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+
 	t.Log("Create UNENROLL action (first step of the remote-uninstall flow)")
 	unenrollActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{resp.Item.Id},
+		Timestamp:  unenrollTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
 		ActionID:   unenrollActionID,
 		Type:       string(api.UNENROLL),
@@ -62,11 +70,13 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	t.Log("Ack the UNENROLL action; the agent enters the pending-uninstall state")
 	AgentAck(t, ctx, srv, gotUnenrollID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentPendingUninstall(t, ctx, srv, resp.Item.Id)
+	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, unenrollTS)
 
 	t.Log("Create REENROLL action (payload-free)")
 	reenrollActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{resp.Item.Id},
+		Timestamp:  reenrollTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
 		ActionID:   reenrollActionID,
 		Type:       string(api.REENROLL),
@@ -81,6 +91,7 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	t.Log("Ack the REENROLL action; Fleet Server clears the pending-uninstall state")
 	AgentAck(t, ctx, srv, gotReenrollID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentReenrolled(t, ctx, srv, resp.Item.Id)
+	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, reenrollTS)
 
 	t.Log("Checkin again; the re-enrolled agent receives its policy with a fresh Elasticsearch output key")
 	// CheckinWithBodyToken asserts the POLICY_CHANGE carries a non-empty default
@@ -112,6 +123,23 @@ func AssertAgentReenrolled(t *testing.T, ctx context.Context, srv *tserver, agen
 	require.False(t, getAgentRes.Agent.UninstallPending, "expected uninstall_pending to be cleared after REENROLL")
 	require.Empty(t, getAgentRes.Agent.UninstallPendingSince, "expected uninstall_pending_since to be cleared after REENROLL")
 	require.True(t, getAgentRes.Agent.PolicyResend, "expected policy_resend to be set so the next check-in re-sends the policy")
+}
+
+// AssertAgentUninstallTransitionAt asserts that the agent's episode token
+// (uninstall_transition_at) equals the expected action created_at, confirming the
+// acknowledged UNENROLL/REENROLL action's timestamp was recorded.
+func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *tserver, agentID, expected string) {
+	t.Helper()
+
+	res, err := srv.bulker.Client().Get(".fleet-agents", agentID)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Falsef(t, res.IsError(), "expected agent document %q to exist, got status %s", agentID, res.Status())
+
+	var getAgentRes GetAgentResponse
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&getAgentRes))
+	require.Equal(t, expected, getAgentRes.Agent.UninstallTransitionAt,
+		"expected uninstall_transition_at to record the acknowledged action's created_at")
 }
 
 // AssertAgentPolicyResendCleared asserts the policy_resend marker has been
