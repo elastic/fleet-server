@@ -7,12 +7,16 @@
 package dl
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/gcheckpt"
+	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
@@ -58,4 +62,99 @@ func TestSearchActionsQuery(t *testing.T) {
 		}
 	})
 
+}
+
+func TestFindActionIntegration(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+	index, bulker := ftesting.SetupCleanIndex(ctx, t, FleetActions)
+
+	payload := json.RawMessage(`{"version":"9.0.0"}`)
+	signed := &model.Signed{
+		Data:      "c2lnbmVk",
+		Signature: "c2ln",
+	}
+
+	err := ftesting.StoreActions(ctx, bulker, index, []model.Action{
+		{
+			ESDocument:  model.ESDocument{Id: "doc-1"},
+			ActionID:    "action-1",
+			Type:        "UPGRADE",
+			Namespaces:  []string{"default"},
+			Traceparent: "00-trace-span-01",
+			Agents:      []string{"agent-1"},
+			Data:        payload,
+			Signed:      signed,
+		},
+		{
+			ESDocument:  model.ESDocument{Id: "doc-split-1"},
+			ActionID:    "split-action",
+			Type:        "UPGRADE",
+			Namespaces:  []string{"default"},
+			Traceparent: "00-trace-span-02",
+			Agents:      []string{"agent-1"},
+			Data:        payload,
+			Signed:      signed,
+		},
+		{
+			ESDocument:  model.ESDocument{Id: "doc-split-2"},
+			ActionID:    "split-action",
+			Type:        "UPGRADE",
+			Namespaces:  []string{"default"},
+			Traceparent: "00-trace-span-02",
+			Agents:      []string{"agent-2"},
+			Data:        payload,
+			Signed:      signed,
+		},
+	})
+	require.NoError(t, err)
+
+	t.Run("a matching action is returned", func(t *testing.T) {
+		action, err := FindAction(ctx, bulker, "action-1", WithIndexName(index))
+		require.NoError(t, err)
+
+		want := model.Action{
+			ESDocument:  model.ESDocument{Id: "doc-1"},
+			ActionID:    "action-1",
+			Type:        "UPGRADE",
+			Namespaces:  []string{"default"},
+			Traceparent: "00-trace-span-01",
+		}
+		assert.Equal(t, want, action)
+	})
+
+	t.Run("a split action returns one hit", func(t *testing.T) {
+		query, err := QueryAction.RenderOne(FieldActionID, "split-action")
+		require.NoError(t, err)
+
+		res, err := findActionsHits(ctx, bulker, index, query, nil)
+		require.NoError(t, err)
+		require.Len(t, res.Hits, 1)
+
+		action, err := FindAction(ctx, bulker, "split-action", WithIndexName(index))
+		require.NoError(t, err)
+
+		assert.Contains(t, []string{"doc-split-1", "doc-split-2"}, action.Id)
+
+		want := model.Action{
+			ESDocument:  model.ESDocument{Id: action.Id},
+			ActionID:    "split-action",
+			Type:        "UPGRADE",
+			Namespaces:  []string{"default"},
+			Traceparent: "00-trace-span-02",
+		}
+		assert.Equal(t, want, action)
+	})
+
+	t.Run("a missing action is not found", func(t *testing.T) {
+		action, err := FindAction(ctx, bulker, "missing-action", WithIndexName(index))
+		require.ErrorIs(t, err, ErrNotFound)
+		assert.Empty(t, action)
+	})
+
+	t.Run("an action is not found in a missing index", func(t *testing.T) {
+		missingIndex := index + "-missing"
+		action, err := FindAction(ctx, bulker, "action-1", WithIndexName(missingIndex))
+		require.ErrorIs(t, err, ErrNotFound)
+		assert.Empty(t, action)
+	})
 }

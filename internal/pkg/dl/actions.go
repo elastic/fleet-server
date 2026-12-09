@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
@@ -118,14 +117,11 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 	if res == nil || len(res.Hits) == 0 {
 		return model.Action{}, ErrNotFound
 	}
-	if len(res.Hits) > 1 {
-		return model.Action{}, fmt.Errorf("find action %q: only one hit is expected, got %d", id, len(res.Hits))
-	}
-	actions, err := hitsToActions(res.Hits)
-	if err != nil {
+	var action model.Action
+	if err := res.Hits[0].Unmarshal(&action); err != nil {
 		return model.Action{}, err
 	}
-	return actions[0], nil
+	return action, nil
 }
 
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
