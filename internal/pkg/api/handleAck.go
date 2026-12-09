@@ -243,10 +243,10 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	var latestUnenrollCreatedAt string
 	var latestReenrollCreatedAt string
 	// unenrollResultFailed/reenrollResultFailed record that one half of an
-	// unenroll+reenroll pair failed to record its action result. The agent retries
-	// only failed items, so if the pair is split this way the other half must be
-	// failed too (see the post-loop handling) rather than acted on as a partial
-	// transition.
+	// unenroll+reenroll pair that the agent reported as successful failed to record
+	// its action result. The agent retries only failed items, so if the pair is
+	// split this way the other half must be failed too (see the post-loop
+	// handling) rather than acted on as a partial transition.
 	var unenrollResultFailed bool
 	var reenrollResultFailed bool
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
@@ -344,14 +344,17 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		if err := ack.handleActionResult(ctx, zlog, agent, action, ev); err != nil {
 			setError(n, err)
 			// Record a failed result write for a pending/reenroll action so the
-			// post-loop handling can fail the paired action too.
-			switch action.Type {
-			case TypeUnenroll:
-				if agentSupportsUninstall(log, agent) {
-					unenrollResultFailed = true
+			// post-loop handling can fail the paired action too. An action the agent
+			// reported as failed is never applied, so it has no transition to pair.
+			if event.Error == nil {
+				switch action.Type {
+				case TypeUnenroll:
+					if agentSupportsUninstall(log, agent) {
+						unenrollResultFailed = true
+					}
+				case TypeReenroll:
+					reenrollResultFailed = true
 				}
-			case TypeReenroll:
-				reenrollResultFailed = true
 			}
 		} else {
 			setResult(n, http.StatusOK)
