@@ -144,10 +144,19 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 // listing different agents.
 func FindActionForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID string, opts ...Option) ([]model.Action, error) {
 	o := newOption(FleetActions, opts...)
-	return findActions(ctx, bulker, QueryActionForAgent, o.indexName, map[string]any{
+	query, err := QueryActionForAgent.Render(map[string]any{
 		FieldActionID: id,
 		FieldAgents:   []string{agentID},
-	}, nil)
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, err := findActionsHits(ctx, bulker, o.indexName, query, nil)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	actions, err := hitsToActions(res.Hits)
+	return actions, err
 }
 
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
