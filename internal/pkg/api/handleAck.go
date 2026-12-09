@@ -403,32 +403,47 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	}
 
 	// Process the non-terminal UNENROLL (enter pending-uninstall) and REENROLL
-	// (leave pending-uninstall) acks. Both set opposite agent states, so when a
-	// single request carries both, the one that appears later in the request wins
-	// (the agent applies them in order, and only its final state matters). Each
-	// handler is passed the newest action of its type by created_at (not request
-	// order), so a batch containing a valid ack and a stale retry still acts on the
-	// valid one, and the handler compares it against the persisted episode token
-	// (uninstall_transition_at) to ignore stale/replayed acks across requests.
+	// (leave pending-uninstall) acks. Both set opposite agent states; the agent's
+	// final state is the one requested by the newest action.
+	//
+	// Only transitions that supersede the persisted episode token
+	// (uninstall_transition_at) are eligible, so a stale or replayed ack can
+	// neither win the selection nor count as a completed unenroll-then-reenroll
+	// pair. Among the eligible transitions the newer action (by created_at, with
+	// request order as a tiebreak for equal/missing timestamps) wins. The newest
+	// action of each type by created_at is passed to the handler.
 	//
 	// Skip both when the same batch also contained a terminal transition
 	// (MIGRATE/UNINSTALL): that takes precedence and already invalidated and
 	// deactivated the agent, so changing the pending-uninstall state here would
 	// leave an inactive agent in an inconsistent state.
 	if len(invalidateIdxs) == 0 {
+		token := agent.UninstallTransitionAt
+		unenrollEligible := len(uninstallPendingIdxs) > 0 && supersedes(latestUnenrollCreatedAt, token)
+		reenrollEligible := len(reenrollIdxs) > 0 && supersedes(latestReenrollCreatedAt, token)
+
+		reenrollWins := reenrollEligible
+		if reenrollEligible && unenrollEligible {
+			if latestReenrollCreatedAt != latestUnenrollCreatedAt {
+				reenrollWins = !beforeRFC3339(latestReenrollCreatedAt, latestUnenrollCreatedAt)
+			} else {
+				reenrollWins = lastIndex(reenrollIdxs) > lastIndex(uninstallPendingIdxs)
+			}
+		}
+
 		switch {
-		case lastIndex(reenrollIdxs) > lastIndex(uninstallPendingIdxs):
-			// A valid UNENROLL in the same batch (a complete unenroll-then-reenroll
-			// pair) means the agent stopped its components, so the policy must be
-			// re-sent even if the stored document was never marked pending.
-			componentsStoppedInBatch := len(uninstallPendingIdxs) > 0
-			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt, componentsStoppedInBatch); err != nil {
+		case reenrollWins:
+			// An eligible UNENROLL in the same batch (a complete
+			// unenroll-then-reenroll pair) means the agent stopped its components,
+			// so the policy must be re-sent even if the stored document was never
+			// marked pending.
+			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt, unenrollEligible); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
 				for _, idx := range reenrollIdxs {
 					setError(idx, err)
 				}
 			}
-		case len(uninstallPendingIdxs) > 0:
+		case unenrollEligible:
 			if err := ack.handleUninstallPending(ctx, zlog, agent, latestUnenrollCreatedAt); err != nil {
 				zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
 				for _, idx := range uninstallPendingIdxs {
@@ -942,6 +957,15 @@ func laterRFC3339(a, b string) string {
 		return b
 	}
 	return a
+}
+
+// supersedes reports whether an action created at createdAt supersedes the
+// episode token (uninstall_transition_at). An empty token means no transition
+// has been applied yet, so any action supersedes it; otherwise the action must
+// have been created strictly after the token. A stale or replayed action does
+// not supersede.
+func supersedes(createdAt, token string) bool {
+	return token == "" || beforeRFC3339(token, createdAt)
 }
 
 // handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to
