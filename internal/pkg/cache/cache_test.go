@@ -12,10 +12,40 @@ import (
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
+	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGetActionPreservesTimestamp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Cache{
+			NumCounters: 100,
+			MaxCost:     100000,
+			ActionTTL:   5 * time.Minute,
+		}
+		c, err := New(cfg)
+		require.NoError(t, err)
+		defer c.cache.Close() // stop ristretto background goroutines before bubble exits
+
+		action := model.Action{
+			ActionID:  "action-id",
+			Type:      "REENROLL",
+			Timestamp: "2026-12-09T11:00:00Z",
+		}
+		c.SetAction(action)
+		synctest.Wait()
+
+		got, ok := c.GetAction(action.ActionID)
+		require.True(t, ok, "expected a cache hit for the stored action")
+		assert.Equal(t, action.ActionID, got.ActionID)
+		assert.Equal(t, action.Type, got.Type)
+		// The created_at timestamp must survive the cache so UNENROLL/REENROLL
+		// episode-token logic behaves the same on a cache hit as a fresh lookup.
+		assert.Equal(t, action.Timestamp, got.Timestamp, "cached action must preserve its @timestamp")
+	})
+}
 
 func TestValidAPIKeyDisabledKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

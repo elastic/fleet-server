@@ -63,6 +63,7 @@ type CacheT struct {
 type actionCache struct {
 	actionID   string
 	actionType string
+	timestamp  string
 }
 
 // New creates a new cache.
@@ -107,8 +108,9 @@ func (c *CacheT) Reconfigure(cfg config.Cache) error {
 
 // SetAction sets an action in the cache.
 //
-// This will only cache the action ID and action Type. So `GetAction` will only
-// return a `model.Action` with `ActionId` and `Type` set.
+// This will only cache the action ID, action Type and creation timestamp. So
+// `GetAction` will only return a `model.Action` with `ActionId`, `Type` and
+// `Timestamp` set.
 func (c *CacheT) SetAction(action model.Action) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -117,8 +119,9 @@ func (c *CacheT) SetAction(action model.Action) {
 	v := actionCache{
 		actionID:   action.ActionID,
 		actionType: action.Type,
+		timestamp:  action.Timestamp,
 	}
-	cost := len(action.ActionID) + len(action.Type)
+	cost := len(action.ActionID) + len(action.Type) + len(action.Timestamp)
 	ttl := c.cfg.ActionTTL
 	ok := c.cache.SetWithTTL(scopedKey, v, int64(cost), ttl)
 	c.log.Trace().
@@ -130,8 +133,11 @@ func (c *CacheT) SetAction(action model.Action) {
 
 // GetAction returns an action from the cache.
 //
-// This will only return a `model.Action` with the action ID and action Type set.
-// This is because `SetAction` So `GetAction` will only cache the action ID and action Type.
+// This will only return a `model.Action` with the action ID, action Type and
+// creation Timestamp set, because `SetAction` only caches those fields. The
+// timestamp is preserved so acks that depend on the action's created_at (the
+// UNENROLL/REENROLL episode token) behave the same on a cache hit as on a fresh
+// Elasticsearch lookup.
 func (c *CacheT) GetAction(id string) (model.Action, bool) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -145,8 +151,9 @@ func (c *CacheT) GetAction(id string) (model.Action, bool) {
 			return model.Action{}, false
 		}
 		return model.Action{
-			ActionID: action.actionID,
-			Type:     action.actionType,
+			ActionID:  action.actionID,
+			Type:      action.actionType,
+			Timestamp: action.timestamp,
 		}, ok
 	}
 
