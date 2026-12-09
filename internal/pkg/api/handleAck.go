@@ -606,6 +606,12 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	return nil
 }
 
+// guardedPolicyResendClear is the painless statement that clears policy_resend
+// only if the stored episode token (uninstall_transition_at) still equals
+// params.transitionAt, the token the ack was validated against.
+const guardedPolicyResendClear = `if (ctx._source.` + dl.FieldUninstallTransitionAt +
+	` == params.transitionAt) {ctx._source.` + dl.FieldPolicyResend + ` = false;}`
+
 // clearPolicyResend clears the policy_resend marker on its own, used when the
 // agent acknowledges the re-sent policy without advancing its revision (so there
 // is no revision update to clear it atomically with).
@@ -619,16 +625,10 @@ func (ack *AckT) clearPolicyResend(ctx context.Context, zlog zerolog.Logger, age
 	transitionAt := agent.UninstallTransitionAt
 	var data []byte
 	if transitionAt != "" {
-		var src bytes.Buffer
-		src.WriteString(`if (ctx._source.`)
-		src.WriteString(dl.FieldUninstallTransitionAt)
-		src.WriteString(` == params.transitionAt) {ctx._source.`)
-		src.WriteString(dl.FieldPolicyResend)
-		src.WriteString(` = false;} else {ctx.op = \"noop\";}`)
-
 		var buf bytes.Buffer
 		buf.WriteString(`{"script":{"lang":"painless","source":"`)
-		buf.Write(src.Bytes())
+		buf.WriteString(guardedPolicyResendClear)
+		buf.WriteString(` else {ctx.op = \"noop\";}`)
 		buf.WriteString(`","params": {"transitionAt":"`)
 		buf.WriteString(transitionAt)
 		buf.WriteString(`"}}}`)
@@ -1250,11 +1250,7 @@ func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool,
 	src.WriteString(` = params.ts;`)
 	if clearPolicyResend {
 		if transitionAt != "" {
-			src.WriteString(`if (ctx._source.`)
-			src.WriteString(dl.FieldUninstallTransitionAt)
-			src.WriteString(` == params.transitionAt) {ctx._source.`)
-			src.WriteString(dl.FieldPolicyResend)
-			src.WriteString(` = false;}`)
+			src.WriteString(guardedPolicyResendClear)
 		} else {
 			src.WriteString(`ctx._source.`)
 			src.WriteString(dl.FieldPolicyResend)
