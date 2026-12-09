@@ -280,17 +280,12 @@ func reenrollCheckinLongPoll(t *testing.T, ctx context.Context, srv *tserver, ag
 func AssertAgentReenrolled(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
 	t.Helper()
 
-	res, err := srv.bulker.Client().Get(".fleet-agents", agentID)
+	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	defer res.Body.Close()
-	require.Falsef(t, res.IsError(), "expected agent document %q to exist, got status %s", agentID, res.Status())
-
-	var getAgentRes GetAgentResponse
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&getAgentRes))
-	require.True(t, getAgentRes.Agent.Active, "expected agent to remain active after REENROLL")
-	require.False(t, getAgentRes.Agent.UninstallPending, "expected uninstall_pending to be cleared after REENROLL")
-	require.Empty(t, getAgentRes.Agent.UninstallPendingSince, "expected uninstall_pending_since to be cleared after REENROLL")
-	require.True(t, getAgentRes.Agent.PolicyResend, "expected policy_resend to be set so the next check-in re-sends the policy")
+	require.True(t, agent.Active, "expected agent to remain active after REENROLL")
+	require.False(t, agent.UninstallPending, "expected uninstall_pending to be cleared after REENROLL")
+	require.Empty(t, agent.UninstallPendingSince, "expected uninstall_pending_since to be cleared after REENROLL")
+	require.True(t, agent.PolicyResend, "expected policy_resend to be set so the next check-in re-sends the policy")
 }
 
 // AssertAgentUninstallTransitionAt asserts that the agent's episode token
@@ -299,14 +294,9 @@ func AssertAgentReenrolled(t *testing.T, ctx context.Context, srv *tserver, agen
 func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *tserver, agentID, expected string) {
 	t.Helper()
 
-	res, err := srv.bulker.Client().Get(".fleet-agents", agentID)
+	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	defer res.Body.Close()
-	require.Falsef(t, res.IsError(), "expected agent document %q to exist, got status %s", agentID, res.Status())
-
-	var getAgentRes GetAgentResponse
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&getAgentRes))
-	require.Equal(t, expected, getAgentRes.Agent.UninstallTransitionAt,
+	require.Equal(t, expected, agent.UninstallTransitionAt,
 		"expected uninstall_transition_at to record the acknowledged action's created_at")
 }
 
@@ -315,12 +305,7 @@ func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *ts
 func AssertAgentPolicyResendCleared(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
 	t.Helper()
 
-	res, err := srv.bulker.Client().Get(".fleet-agents", agentID)
+	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	defer res.Body.Close()
-	require.Falsef(t, res.IsError(), "expected agent document %q to exist, got status %s", agentID, res.Status())
-
-	var getAgentRes GetAgentResponse
-	require.NoError(t, json.NewDecoder(res.Body).Decode(&getAgentRes))
-	require.False(t, getAgentRes.Agent.PolicyResend, "expected policy_resend to be cleared once the agent acknowledged the re-sent policy")
+	require.False(t, agent.PolicyResend, "expected policy_resend to be cleared once the agent acknowledged the re-sent policy")
 }
