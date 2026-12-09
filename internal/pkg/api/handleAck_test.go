@@ -656,10 +656,11 @@ func TestHandleAckEvents(t *testing.T) {
 		{
 			// A capable agent that is not yet pending uninstall acks UNENROLL
 			// followed by REENROLL in a single request. The later REENROLL wins, so
-			// the agent must not be left pending uninstall: the pending transition is
-			// skipped entirely. No Update must set uninstall_pending; an unexpected
-			// Update call fails the test.
-			name: "batch with unenroll then reenroll does not leave the agent pending",
+			// the agent must not be left pending uninstall. Because the agent did stop
+			// its components for the UNENROLL (a complete pair), the policy must be
+			// re-sent: the update clears pending (idempotent) and sets policy_resend,
+			// without deactivating the agent.
+			name: "batch with unenroll then reenroll re-sends the policy and is not left pending",
 			agent: &model.Agent{
 				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
 				Agent:            &model.AgentMetadata{Version: "8.0.0"},
@@ -683,8 +684,16 @@ func TestHandleAckEvents(t *testing.T) {
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL"}`),
 					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
-				// The later REENROLL wins and the agent was not pending, so neither the
-				// pending transition nor any state change runs: no Update is expected.
+				// The completed pair clears pending (idempotent) and forces a policy
+				// resend; it must not deactivate the agent.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":false`) &&
+							strings.Contains(s, `"policy_resend":true`) &&
+							!strings.Contains(s, `"active"`) &&
+							!strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
 				return m
 			},
 		},

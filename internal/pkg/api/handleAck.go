@@ -418,7 +418,11 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	if len(invalidateIdxs) == 0 {
 		switch {
 		case lastIndex(reenrollIdxs) > lastIndex(uninstallPendingIdxs):
-			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt); err != nil {
+			// A valid UNENROLL in the same batch (a complete unenroll-then-reenroll
+			// pair) means the agent stopped its components, so the policy must be
+			// re-sent even if the stored document was never marked pending.
+			componentsStoppedInBatch := len(uninstallPendingIdxs) > 0
+			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt, componentsStoppedInBatch); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
 				for _, idx := range reenrollIdxs {
 					setError(idx, err)
@@ -931,14 +935,21 @@ func laterRFC3339(a, b string) string {
 // any Elasticsearch output keys that handleUninstallPending invalidated. It does
 // not re-mint output API keys here, and Fleet Server keeps the agent's access key
 // throughout the pending-uninstall state, so no access-key change is needed.
-func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, reenrollCreatedAt string) error {
+//
+// componentsStoppedInBatch is true when the same ack request also carried a valid
+// UNENROLL (a complete unenroll-then-reenroll pair). In that case the agent has
+// stopped its components even though the stored document was never marked pending,
+// so the policy must still be re-sent — otherwise the components could stay
+// stopped if the policy revision and output keys are unchanged.
+func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, reenrollCreatedAt string, componentsStoppedInBatch bool) error {
 	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
 	defer span.End()
 
-	// A REENROLL for an agent that is not pending uninstall is a no-op: there is
-	// no pending-uninstall state to clear. A redelivered/retried REENROLL ack also
-	// lands here with UninstallPending already false.
-	if !agent.UninstallPending {
+	// A standalone REENROLL for an agent that is not pending uninstall is a no-op:
+	// there is no pending-uninstall state to clear and no components were stopped.
+	// A redelivered/retried REENROLL ack also lands here with UninstallPending
+	// already false.
+	if !agent.UninstallPending && !componentsStoppedInBatch {
 		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to clear")
 		return nil
 	}
