@@ -392,30 +392,34 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		}
 	}
 
-	// Process UNENROLL acks: keep credentials, enter the pending-uninstall state.
-	// Skip this when the same batch also contained a terminal transition
+	// Process the non-terminal UNENROLL (enter pending-uninstall) and REENROLL
+	// (leave pending-uninstall) acks. Both set opposite agent states, so when a
+	// single request carries both, the one that appears later in the request wins
+	// (the agent applies them in order, and only its final state matters). The
+	// index slices are appended in request order, so the last element of each is
+	// its latest occurrence.
+	//
+	// Skip both when the same batch also contained a terminal transition
 	// (MIGRATE/UNINSTALL): that takes precedence and already invalidated and
-	// deactivated the agent, so setting uninstall_pending here would leave an
-	// inactive agent incorrectly marked pending.
-	if len(uninstallPendingIdxs) > 0 && len(invalidateIdxs) == 0 {
-		if err := ack.handleUninstallPending(ctx, zlog, agent); err != nil {
-			zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
-			for _, idx := range uninstallPendingIdxs {
-				setError(idx, err)
+	// deactivated the agent, so changing the pending-uninstall state here would
+	// leave an inactive agent in an inconsistent state.
+	if len(invalidateIdxs) == 0 {
+		lastPending := lastIndex(uninstallPendingIdxs)
+		lastReenroll := lastIndex(reenrollIdxs)
+		switch {
+		case lastReenroll > lastPending:
+			if err := ack.handleReenroll(ctx, zlog, agent); err != nil {
+				zlog.Error().Err(err).Msg("handle reenroll event")
+				for _, idx := range reenrollIdxs {
+					setError(idx, err)
+				}
 			}
-		}
-	}
-
-	// Process REENROLL acks: clear the pending-uninstall state so the agent
-	// resumes normal operation. Skip this when the same batch also contained a
-	// terminal transition (MIGRATE/UNINSTALL): that takes precedence and has
-	// already invalidated and deactivated the agent, so there is nothing to
-	// re-enroll.
-	if len(reenrollIdxs) > 0 && len(invalidateIdxs) == 0 {
-		if err := ack.handleReenroll(ctx, zlog, agent); err != nil {
-			zlog.Error().Err(err).Msg("handle reenroll event")
-			for _, idx := range reenrollIdxs {
-				setError(idx, err)
+		case lastPending >= 0:
+			if err := ack.handleUninstallPending(ctx, zlog, agent); err != nil {
+				zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
+				for _, idx := range uninstallPendingIdxs {
+					setError(idx, err)
+				}
 			}
 		}
 	}
@@ -853,6 +857,15 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 
 	zlog.Info().Msg("ack unenroll: agent entered pending-uninstall state, output keys invalidated, access key kept")
 	return nil
+}
+
+// lastIndex returns the last element of idxs (its latest occurrence in request
+// order), or -1 when idxs is empty.
+func lastIndex(idxs []int) int {
+	if len(idxs) == 0 {
+		return -1
+	}
+	return idxs[len(idxs)-1]
 }
 
 // handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to
