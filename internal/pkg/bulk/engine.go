@@ -153,10 +153,16 @@ const (
 	// up, sent to ES, and responded to even under heavy load.
 	dispatchAbortDrainTimeout = 3 * defaultFlushInterval
 
-	// maxBlkBufCap is the maximum capacity (64 KiB) for a pooled block buffer.
+	// maxBlkBufCap is the maximum capacity for a pooled block buffer (64 KiB).
+	// This heuristic value matches the common Go sync.Pool cap (as in fmt and
+	// encoding/json) to cover normal single-item operations and let GC reclaim
+	// large documents.
 	maxBlkBufCap = 64 << 10
 
-	// maxFlushBufCap is the maximum capacity (1 MiB) for a pooled flush buffer.
+	// maxFlushBufCap is the maximum capacity for a pooled flush buffer (1 MiB).
+	// This heuristic value covers normal batches and bounds idle memory. Above this
+	// limit, the cost of a new buffer allocation is small compared to the
+	// Elasticsearch request.
 	maxFlushBufCap = 1 << 20
 )
 
