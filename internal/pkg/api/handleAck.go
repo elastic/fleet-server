@@ -932,18 +932,11 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 		return nil
 	}
 
-	// Invalidate the output API keys (but not the access key) so the agent stops
-	// shipping data to its outputs once it has been unenrolled.
+	// Collect the output API keys (but not the access key) and the secrets backing
+	// them: the retired ones (carried in outputKeys via SecretID) and the current
+	// in-use ones (secret ID embedded in output.APIKey as a reference string). This
+	// reads output.APIKey, so it must run before the key fields are cleared below.
 	outputKeys := agent.OutputAPIKeyIDs()
-	if len(outputKeys) > 0 {
-		zlog.Info().Any("fleet.policy.apiKeyIDsToRetire", outputKeys).Msg("handleUninstallPending invalidate output API keys")
-		ack.invalidateAPIKeys(ctx, zlog, outputKeys, "")
-	}
-
-	// Delete the secrets backing the output API keys: the retired ones (carried
-	// in outputKeys via SecretID) and the current in-use ones (secret ID embedded
-	// in output.APIKey as a reference string). This reads output.APIKey, so it
-	// must run before the key fields are cleared below.
 	secretItems := make([]model.ToRetireAPIKeyIdsItems, 0, len(outputKeys)+len(agent.Outputs))
 	secretItems = append(secretItems, outputKeys...)
 	for _, output := range agent.Outputs {
@@ -951,16 +944,15 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 			secretItems = append(secretItems, model.ToRetireAPIKeyIdsItems{SecretID: secretID})
 		}
 	}
-	deleteRetiredSecrets(ctx, zlog, ack.bulk, secretItems)
 
-	// Clear the (now-invalidated) output key fields on the agent document so that,
-	// when the agent re-enrolls, policy preparation regenerates fresh keys instead
-	// of reusing a revoked key or a deleted secret reference. Doing this here (on
-	// the unenroll ack) rather than on re-enrollment keeps the consequences of the
-	// unenroll with the unenroll. PermissionsHash is deliberately kept: the
-	// check-in missing-key recovery guard uses "APIKey empty but PermissionsHash
-	// set" to force a policy resend that regenerates the key; ToRetire bookkeeping
-	// is also preserved for cleanup.
+	// Clear the output key fields on the agent document so that, when the agent
+	// re-enrolls, policy preparation regenerates fresh keys instead of reusing a
+	// revoked key or a deleted secret reference. Doing this here (on the unenroll
+	// ack) rather than on re-enrollment keeps the consequences of the unenroll with
+	// the unenroll. PermissionsHash is deliberately kept: the check-in missing-key
+	// recovery guard uses "APIKey empty but PermissionsHash set" to force a policy
+	// resend that regenerates the key; ToRetire bookkeeping is also preserved for
+	// cleanup.
 	for _, output := range agent.Outputs {
 		output.APIKey = ""
 		output.APIKeyID = ""
@@ -1006,6 +998,18 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUninstallPending update: %w", err)
 	}
+
+	// Revoke the output keys and delete their secrets only once the agent document
+	// no longer references them, so the agent stops shipping data to its outputs.
+	// If the write above fails nothing has been revoked, so the document never
+	// points at a revoked key or a deleted secret: a retried UNENROLL repeats this,
+	// and a REENROLL acknowledged before that retry re-sends the policy with the
+	// still-valid keys.
+	if len(outputKeys) > 0 {
+		zlog.Info().Any("fleet.policy.apiKeyIDsToRetire", outputKeys).Msg("handleUninstallPending invalidate output API keys")
+		ack.invalidateAPIKeys(ctx, zlog, outputKeys, "")
+	}
+	deleteRetiredSecrets(ctx, zlog, ack.bulk, secretItems)
 
 	zlog.Info().Msg("ack unenroll: agent entered pending-uninstall state, output keys invalidated, access key kept")
 	return nil

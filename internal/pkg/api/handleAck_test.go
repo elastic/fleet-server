@@ -479,6 +479,44 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// The output keys are revoked only after the agent document stops
+			// referencing them. When the pending-uninstall write fails nothing may be
+			// revoked, so the document never points at a revoked key that a later
+			// forced resend could reuse. An unexpected APIKeyInvalidate call fails the
+			// test.
+			name: "unenroll state write failure does not revoke output keys",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+				LocalMetadata:  json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						APIKey:          "es-output-key",
+						APIKeyID:        "es-output-key-id",
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`), // an UNENROLL action
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
+				// No APIKeyInvalidate mock: nothing may be revoked when the write fails.
+				return m
+			},
+		},
+		{
 			// A redelivered/retried UNENROLL ack for an agent that is already in the
 			// pending-uninstall state must NOT overwrite uninstall_pending_since: the
 			// timestamp records when the agent first entered the state. The agent is
