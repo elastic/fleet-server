@@ -612,9 +612,10 @@ func TestHandleAckEvents(t *testing.T) {
 		{
 			// REENROLL for a pending-uninstall agent undoes the unenroll: it clears
 			// uninstall_pending and uninstall_pending_since so the agent resumes
-			// normal operation. The access key is kept throughout, and the output
-			// keys are re-minted by the check-in missing-key recovery (not here), so
-			// no APIKeyInvalidate call must happen; an unexpected one fails the test.
+			// normal operation. Credentials are not touched: the access key is kept
+			// throughout and the output keys are regenerated when the forced resend
+			// prepares the policy, so no APIKeyInvalidate call must happen; an
+			// unexpected one fails the test.
 			name: "reenroll action clears pending-uninstall state",
 			agent: &model.Agent{
 				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
@@ -651,10 +652,11 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
-			// REENROLL for an agent that is not pending uninstall is a no-op: there
-			// is no pending-uninstall state to clear, so no Update must happen. An
-			// unexpected Update call would fail the test.
-			name: "reenroll action for a non-pending agent is a no-op",
+			// A REENROLL without a created_at for an agent that is not pending
+			// uninstall cannot be told apart from a redelivered ack, so it is a
+			// no-op: no Update must happen. An unexpected Update call would fail the
+			// test.
+			name: "reenroll without created_at for a non-pending agent is a no-op",
 			agent: &model.Agent{
 				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
 				Agent:            &model.AgentMetadata{Version: "8.0.0"},
@@ -679,14 +681,13 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
-			// A REENROLL for an agent that is not (yet) pending records its
-			// created_at as the episode token so a late-retried UNENROLL ack from
-			// the same episode cannot reopen it. This covers the case where the
-			// opening UNENROLL's state write failed (agent still non-pending, token
-			// empty) and the REENROLL is acknowledged first. The Update must record
-			// uninstall_transition_at but must NOT force a policy resend, as there
-			// is no pending state to clear.
-			name: "reenroll for a non-pending agent records the episode cancellation token",
+			// The opening UNENROLL's state write failed, so the agent is still
+			// non-pending in Elasticsearch, but the agent applied the UNENROLL and
+			// stopped its components; it retries that ack separately, so the
+			// REENROLL arrives first. The REENROLL must force a policy resend so the
+			// agent restarts its components, and record its created_at as the
+			// episode token so the late-retried UNENROLL cannot reopen the episode.
+			name: "reenroll for a non-pending agent forces a resend and records the episode token",
 			agent: &model.Agent{
 				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
 				Agent:            &model.AgentMetadata{Version: "8.0.0"},
@@ -710,8 +711,8 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
-							!strings.Contains(s, "policy_resend") &&
-							!strings.Contains(s, "uninstall_pending")
+							strings.Contains(s, `"policy_resend":true`) &&
+							strings.Contains(s, `"uninstall_pending":false`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
