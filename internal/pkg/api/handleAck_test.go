@@ -669,6 +669,44 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// In a completed unenroll-then-reenroll pair, a failure applying the
+			// state transition must fail BOTH acks so the agent (which retries only
+			// failed items) retries the whole pair, rather than leaving the UNENROLL
+			// marked success and only the REENROLL retried.
+			name: "state update failure fails both acks of the pair",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusInternalServerError),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL","@timestamp":"2026-12-09T10:00:00Z"}`),
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"REENROLL","@timestamp":"2026-12-09T11:00:00Z"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The reenroll state update fails; both acks must be marked failed.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
+				return m
+			},
+		},
+		{
 			// A batch with a fresh UNENROLL and a stale REENROLL retry (appearing
 			// last). The stale REENROLL does not supersede the episode token, so it
 			// must not win the selection or hide the UNENROLL: the agent enters

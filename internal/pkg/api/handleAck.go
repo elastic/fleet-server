@@ -241,6 +241,13 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// cannot flip a newer episode.
 	var latestUnenrollCreatedAt string
 	var latestReenrollCreatedAt string
+	// unenrollResultFailed/reenrollResultFailed record that one half of an
+	// unenroll+reenroll pair failed to record its action result. The agent retries
+	// only failed items, so if the pair is split this way the other half must be
+	// failed too (see the post-loop handling) rather than acted on as a partial
+	// transition.
+	var unenrollResultFailed bool
+	var reenrollResultFailed bool
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -335,6 +342,16 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 
 		if err := ack.handleActionResult(ctx, zlog, agent, action, ev); err != nil {
 			setError(n, err)
+			// Record a failed result write for a pending/reenroll action so the
+			// post-loop handling can fail the paired action too.
+			switch action.Type {
+			case TypeUnenroll:
+				if agentSupportsUninstall(log, agent) {
+					unenrollResultFailed = true
+				}
+			case TypeReenroll:
+				reenrollResultFailed = true
+			}
 		} else {
 			setResult(n, http.StatusOK)
 
@@ -421,25 +438,33 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		unenrollEligible := len(uninstallPendingIdxs) > 0 && supersedes(latestUnenrollCreatedAt, token)
 		reenrollEligible := len(reenrollIdxs) > 0 && supersedes(latestReenrollCreatedAt, token)
 
-		reenrollWins := reenrollEligible
-		if reenrollEligible && unenrollEligible {
-			if latestReenrollCreatedAt != latestUnenrollCreatedAt {
-				reenrollWins = !beforeRFC3339(latestReenrollCreatedAt, latestUnenrollCreatedAt)
-			} else {
-				reenrollWins = lastIndex(reenrollIdxs) > lastIndex(uninstallPendingIdxs)
-			}
-		}
-
 		switch {
-		case reenrollWins:
+		case (unenrollResultFailed && len(reenrollIdxs) > 0) || (reenrollResultFailed && len(uninstallPendingIdxs) > 0):
+			// One half of an unenroll+reenroll pair failed to record its result.
+			// Fail the other half too and apply no transition, so the agent retries
+			// the whole pair rather than being left on a partial transition.
+			err := errors.New("unenroll/reenroll pair acknowledged only in part; retry both")
+			for _, idx := range reenrollIdxs {
+				setError(idx, err)
+			}
+			for _, idx := range uninstallPendingIdxs {
+				setError(idx, err)
+			}
+		case reenrollWinsBatch(reenrollEligible, unenrollEligible, latestReenrollCreatedAt, latestUnenrollCreatedAt, reenrollIdxs, uninstallPendingIdxs):
 			// An eligible UNENROLL in the same batch (a complete
 			// unenroll-then-reenroll pair) means the agent stopped its components,
 			// so the policy must be re-sent even if the stored document was never
-			// marked pending.
+			// marked pending. On failure, fail both halves of the pair so the agent
+			// retries the whole transition.
 			if err := ack.handleReenroll(ctx, zlog, agent, latestReenrollCreatedAt, unenrollEligible); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
 				for _, idx := range reenrollIdxs {
 					setError(idx, err)
+				}
+				if unenrollEligible {
+					for _, idx := range uninstallPendingIdxs {
+						setError(idx, err)
+					}
 				}
 			}
 		case unenrollEligible:
@@ -983,6 +1008,23 @@ func laterRFC3339(a, b string) string {
 		return b
 	}
 	return a
+}
+
+// reenrollWinsBatch reports whether REENROLL is the transition to apply. When
+// both an eligible UNENROLL and REENROLL are present the newer action by
+// created_at wins, with request order as a tiebreak for equal/missing timestamps;
+// when only one is eligible, that one wins.
+func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, latestUnenroll string, reenrollIdxs, unenrollIdxs []int) bool {
+	if !reenrollEligible {
+		return false
+	}
+	if !unenrollEligible {
+		return true
+	}
+	if latestReenroll != latestUnenroll {
+		return !beforeRFC3339(latestReenroll, latestUnenroll)
+	}
+	return lastIndex(reenrollIdxs) > lastIndex(unenrollIdxs)
 }
 
 // supersedes reports whether an action created at createdAt supersedes the
