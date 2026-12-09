@@ -6,6 +6,8 @@ package model
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -13,6 +15,11 @@ import (
 	"github.com/elastic/beats/v7/pkg/str"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/smap"
+)
+
+var (
+	errInvalidStartTime     = errors.New("invalid start time")
+	errAgentIndexOutOfRange = errors.New("agent index out of range")
 )
 
 // Time returns the time for the current leader.
@@ -162,6 +169,49 @@ func (a *Agent) ComputeTagsHash() (string, error) {
 		return "", nil
 	}
 	return smap.Map{"tags": tags}.Hash()
+}
+
+// ActionRollout builds per-agent actions for an Action across its rollout window.
+type ActionRollout struct {
+	action   Action
+	start    time.Time
+	duration time.Duration
+	total    int
+}
+
+// NewActionRollout prepares an Action for per-agent dispatch by parsing its start time once.
+func NewActionRollout(a Action) (ActionRollout, error) {
+	r := ActionRollout{
+		action:   a,
+		duration: time.Duration(a.RolloutDurationSeconds) * time.Second,
+		total:    len(a.Agents),
+	}
+	r.action.Agents = nil
+	r.action.StartTime = ""
+
+	if a.StartTime == "" {
+		return r, nil
+	}
+	start, err := time.Parse(time.RFC3339, a.StartTime)
+	if err != nil {
+		return r, fmt.Errorf("%w: %w", errInvalidStartTime, err)
+	}
+	r.start = start
+	return r, nil
+}
+
+// ForAgent returns the action for the target agent at position i with its start time in the
+// rollout.
+func (r ActionRollout) ForAgent(i int) (Action, error) {
+	if i < 0 || i >= r.total {
+		return Action{}, fmt.Errorf("%w: %d for %d agents", errAgentIndexOutOfRange, i, r.total)
+	}
+	a := r.action
+	if !r.start.IsZero() {
+		offset := (r.duration * time.Duration(i)) / time.Duration(r.total)
+		a.StartTime = r.start.Add(offset).Format(time.RFC3339)
+	}
+	return a, nil
 }
 
 func cloneOTelService(s *Service) *Service {

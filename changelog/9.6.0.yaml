@@ -1,0 +1,296 @@
+version: 9.6.0
+entries:
+    - kind: enhancement
+      summary: Expose a checkin capacity-rejection rate metric for use as an autoscaling signal
+      description: |
+        Adds a new http_server.routes.checkin.limit_max_rate gauge to the internal
+        /stats endpoint. It is a rolling, server-computed rate (rejections/sec) of the
+        existing http_server.routes.checkin.limit_max counter, which tracks checkins
+        rejected because Fleet Server was at capacity (the per-route concurrency limit
+        was reached).
+
+        Unlike checkin volume, this counter can only be incremented by Fleet Server
+        itself, so it can't be inflated by a client checking in unusually often. This
+        makes the rate a safer signal than raw checkin throughput for driving
+        autoscaling decisions elsewhere (e.g. fleet-controller's EPA configuration).
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7330
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1783459187
+      file:
+        name: 1783459187-checkin-capacity-rejection-rate-metric.yaml
+        checksum: 772d629767b1113d5dc45d2e6e233c0e28a6a16a
+    - kind: security
+      summary: Store output API key secrets in .fleet-secrets instead of .fleet-agents
+      description: |
+        Fleet Server now writes output API key material to .fleet-secrets via the Fleet
+        secrets API (POST /_fleet/secret) and stores only a $co.elastic.secret{id} reference
+        in .fleet-agents-7. Previously, the raw id:secret string was stored in plaintext in
+        outputs.{name}.api_key, which the kibana_system role could read and use to escalate
+        privileges to SIEM data stream write access. Retired secrets are deleted from
+        .fleet-secrets on ACK. Existing plaintext values continue to work transparently
+        until the next key rotation.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7416
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1784582418
+      file:
+        name: 1784582418-secure-output-api-key-storage.yaml
+        checksum: 8cc50eada14a6e301d89345adc2edaebd7b30f60
+    - kind: enhancement
+      summary: Add http_server.tcp_rejected_rate metric for connection-cap saturation signalling
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7499
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1785309171
+      file:
+        name: 1785309171-tcp-rejected-rate-metric.yaml
+        checksum: a6676af030a0e0fdcaaee57a381b249707c549a4
+    - kind: bug-fix
+      summary: Reconcile orphaned output secrets after ambiguous agent update failures
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7534
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1785539201
+      file:
+        name: 1785539201-reconcile-orphaned-output-secrets.yaml
+        checksum: e689abcdb1d7eb306cf0267b8ab2ab9d875a1b69
+    - kind: bug-fix
+      summary: Gracefully handle missing secrets in policy monitor instead of crash-looping
+      description: |
+        Fleet Server no longer crash-loops when a secret referenced in an agent
+        policy's `secret_references` cannot be found in the Fleet secrets store.
+        Previously, any 404 from `GET /_fleet/secret/{id}` was treated as a fatal
+        error, causing the entire policy monitor to abort and fleet-server to
+        restart indefinitely — taking all agents offline.
+
+        Now, a missing secret is logged as a warning and skipped. The policy loads
+        without that secret value; affected integration credentials will not be
+        substituted (the raw `$co.elastic.secret{id}` placeholder remains), causing
+        only that integration to degrade, while fleet-server itself continues
+        serving all other agents normally.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7571
+      issue:
+        - https://github.com/elastic/fleet-server/issues/7536
+      impact: ""
+      action: ""
+      timestamp: 1786053515
+      file:
+        name: 1786053515-graceful-missing-secrets.yaml
+        checksum: aa2d3a49302d79e99b078dc9ad5049908a146628
+    - kind: feature
+      summary: Add support for multiple upgrade artifact source URIs.
+      description: Adds an ordered sources field to upgrade actions for multiple upgrade artifact source URIs. The existing source_uri setting is deprecated but remains supported for backward compatibility.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7682
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1787356110
+      file:
+        name: 1787356110-support-multiple-upgrade-source-uris.yaml
+        checksum: 9b4dd7eddae836becbeedaaeee73b5ee82694b30
+    - kind: bug-fix
+      summary: Log Elasticsearch 429 rejections at warn level instead of error
+      description: |
+        When Elasticsearch returns a 429 (es_rejected_execution_exception), fleet-server
+        was logging it at ERROR level. A 429 is transient backpressure — the agent retries
+        on its next check-in — so WARN is the appropriate level.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7696
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1787844912
+      file:
+        name: 1787844912-es-429-warn-level.yaml
+        checksum: a710626e7ee73beec5deeaf16feda717bcfba559
+    - kind: feature
+      summary: Add support for OTLP output
+      description: |
+        Adds support for OTLP typed outputs which are delivered to agents as pure otel exporter configuration.
+        This includes API key lifecycle when output_permissions is provided for the managed endpoint, and secrets injection into the exporter config.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7821
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1789664517
+      file:
+        name: 1789664517-feat-otlp-output-support.yaml
+        checksum: 8ac261d2747f8be73d824ae67a48e87f9a12c526
+    - kind: feature
+      summary: Add support for the RESTART action.
+      description: |
+        Fleet Server now recognizes the RESTART action type: it is accepted as a
+        valid action during checkin (with no action data, like UNENROLL) and its
+        acknowledgement is recorded as an action result. This allows Fleet to
+        remotely restart an Elastic Agent.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7894
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1790169355
+      file:
+        name: 1790169355-support-restart-action.yaml
+        checksum: a3918a950099adaab5347b6d48f985393b75987e
+    - kind: bug-fix
+      summary: Refresh PGP key when server.pgp.upstream_url is changed.
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8119
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1790750092
+      file:
+        name: 1790750092-refresh-custom-upstream-pgp-key.yaml
+        checksum: 581699a667a32aafccf546b818c7b1f1f718ed9b
+    - kind: enhancement
+      summary: Inject the agent tags into the per-agent policy
+      description: |
+        Fleet Server now includes the agent tags in the policy so agents can add
+        them to their events.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7951
+      issue:
+        - https://github.com/elastic/fleet-server/issues/7321
+      impact: ""
+      action: ""
+      timestamp: 1790764367
+      file:
+        name: 1790764367-inject-agent-tags-into-the-per-agent-policy.yaml
+        checksum: ba6f90b7e3006c312e2491743c26660d86c2a30c
+    - kind: bug-fix
+      summary: Retry enrollment write in sync path to reduce ghost agents
+      description: |
+        Transient Elasticsearch errors during agent enrollment could leave ghost agents —
+        offline agent records that were never successfully enrolled. Fleet Server now
+        retries the enrollment write on these transient errors, reducing the likelihood
+        of ghost agents appearing during large-scale enrollment bursts.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7945
+      issue:
+        - https://github.com/elastic/fleet-server/issues/7741
+      impact: ""
+      action: ""
+      timestamp: 1790865432
+      file:
+        name: 1790865432-retry-sync-enrollment-write.yaml
+        checksum: 9ea9900cc43831f77a8b308e2183048c235b9e81
+    - kind: enhancement
+      summary: Omit Synthetics inputs pinned to other agents from the per-agent policy
+      description: |
+        Synthetics inputs and streams whose condition is `${agent.id} == '<id>'` for a
+        different agent are no longer sent to the requesting agent, reducing policy
+        size for scalable Synthetics private locations that shard monitors across
+        many agents. Elastic Agent already discarded these inputs at runtime. Inputs
+        of any other type are delivered unchanged. Set
+        `feature_flags.evaluate_conditions.agent_id: false` to send every input
+        unchanged.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8000
+      issue:
+        - https://github.com/elastic/fleet-server/issues/7999
+      impact: ""
+      action: ""
+      timestamp: 1791387866
+      file:
+        name: 1791387866-prune-agent-pinned-inputs.yaml
+        checksum: 9c243085fbb9a68689d0164d02a332f62c8e1461
+    - kind: bug-fix
+      summary: Avoid out-of-memory kills when many agents check in right after Fleet Server starts
+      description: |
+        When an agent checked in for a policy that Fleet Server had not cached yet, the
+        check-in loaded every policy from Elasticsearch in its own goroutine. Right after
+        a start, many agents checking in at once for different policies each ran a full
+        load of every policy at the same time, and the memory used by the decoded policies
+        could exceed the memory limit of the container and get Fleet Server OOMKilled.
+
+        Fleet Server now loads only the policy the agent needs, and agents that ask for the
+        same policy while it is being loaded wait for that one load instead of starting
+        their own.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8095
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1792519354
+      file:
+        name: 1792519354-load-only-the-requested-policy-when-an-agent-checks-in-for-a-policy-that-is-not-cached.yaml
+        checksum: 7d56fd18555df234824922df0a5b88d2b4943882
+    - kind: bug-fix
+      summary: Substitute secrets for pending actions during check-in
+      description: |
+        Fleet Server now replaces `$co.elastic.secret{id}` references in action data
+        for actions returned by the check-in pending-actions path. Previously, only
+        actions delivered through the dispatcher were substituted, so agents that
+        received an action while offline or between check-ins got the literal secret
+        reference instead of the secret value.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8202
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8103
+      impact: ""
+      action: ""
+      timestamp: 1793193137
+      file:
+        name: 1793193137-substitute-pending-action-secrets.yaml
+        checksum: 3551ca17d51eda1e405f61f66a64118d39dc2aeb
+    - kind: bug-fix
+      summary: Fix Elasticsearch circuit breaker errors when loading policies
+      description: |
+        Fleet Server no longer trips Elasticsearch circuit breakers on clusters
+        with many large agent policies. This happened when agents used a policy that
+        Fleet Server could not find or when many agents checked in at the same time.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8255
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8147
+      impact: ""
+      action: ""
+      timestamp: 1794322028
+      file:
+        name: 1794322028-do-not-load-every-policy-when-an-agent-policy-is-missing.yaml
+        checksum: dcd3a073602fd921c3aee69cd78d70e49092af1f
+    - kind: bug-fix
+      summary: Fix doubled route metrics and missing request logs when OpAMP is enabled
+      description: When the OpAMP endpoint was enabled, Fleet Server counted each API request two times in the active and total route metrics. Requests that a route limit rejected did not show in the request log or in APM. Fleet Server now counts each request one time and logs and traces rejected requests like other responses.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8292
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1795003967
+      file:
+        name: 1795003967-fix-doubled-route-metrics-and-missing-request-logs-when-opamp-is-enabled.yaml
+        checksum: 0bf86659e7be856fbb9e9954aad4c139c6a260a3
