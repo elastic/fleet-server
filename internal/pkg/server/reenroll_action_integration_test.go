@@ -154,5 +154,5 @@ func AssertAgentPolicyResendCleared(t *testing.T, ctx context.Context, srv *tser
 
 	var getAgentRes GetAgentResponse
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&getAgentRes))
-	require.False(t, getAgentRes.Agent.PolicyResend, "expected policy_resend to be cleared once the policy was re-sent")
+	require.False(t, getAgentRes.Agent.PolicyResend, "expected policy_resend to be cleared once the agent acknowledged the re-sent policy")
 }

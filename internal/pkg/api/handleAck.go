@@ -229,9 +229,10 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	var invalidateIdxs []int
 	var uninstallPendingIdxs []int
 	// reenrollIdxs collects REENROLL acks, which return a pending-uninstall agent
-	// to normal operation (clear the pending-uninstall state so the agent is no
-	// longer awaiting a remote uninstall; the policy is re-sent on the next
-	// check-in because the output API keys were invalidated on unenroll).
+	// to normal operation: clear the pending-uninstall state so the agent is no
+	// longer awaiting a remote uninstall, and set the policy_resend marker so the
+	// next check-in re-sends the policy regardless of revision or output keys (see
+	// handleReenroll).
 	var reenrollIdxs []int
 	// latestUnenrollCreatedAt and latestReenrollCreatedAt hold the created_at of
 	// the newest UNENROLL (pending) and REENROLL action acked in this request. The
