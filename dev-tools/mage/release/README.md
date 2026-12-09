@@ -67,4 +67,3 @@ Optional: `SOURCE_OWNER` (default `elastic`), `WORKFLOWS` (default
 `major-minor,patch`).
 
 Details: [ingest-release-smoke README](https://github.com/elastic/observability-robots/blob/main/tools/ingest-release-smoke/README.md).
-

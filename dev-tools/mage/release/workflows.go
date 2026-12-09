@@ -39,7 +39,7 @@ func backportLabel(releaseBranch string) string {
 }
 
 func prAMainLabels(releaseBranch string) []string {
-	return []string{labelRelease, "impact:critical", backportLabel(releaseBranch), labelSkipChangelog, labelTeamAutomation, mergeLabelFFDay}
+	return []string{labelRelease, "impact:critical", labelSkipChangelog, labelTeamAutomation, mergeLabelFFDay}
 }
 
 func prBReleaseLabels() []string {
@@ -208,14 +208,15 @@ func prepMainBackportAndVersion(repo *gitRepo, cfg *ReleaseConfig) (workflowPR, 
 		branch: branch,
 		base:   cfg.BaseBranch,
 		opts: prOptions{
-			Owner:     cfg.ProjectOwner,
-			Repo:      cfg.ProjectRepo,
-			Title:     fmt.Sprintf("[Release][%s] Prepare main for %s and mergify backport-%s", cfg.NextRelease, cfg.NextProjectMinorVersion, cfg.ReleaseBranch),
-			Head:      branch,
-			Base:      cfg.BaseBranch,
-			Body:      prAMainBody(cfg),
-			Reviewers: cfg.ProjectReviewers,
-			Labels:    prAMainLabels(cfg.ReleaseBranch),
+			Owner:        cfg.ProjectOwner,
+			Repo:         cfg.ProjectRepo,
+			Title:        fmt.Sprintf("[Release][%s] Prepare main for %s and mergify backport-%s", cfg.NextRelease, cfg.NextProjectMinorVersion, cfg.ReleaseBranch),
+			Head:         branch,
+			Base:         cfg.BaseBranch,
+			Body:         prAMainBody(cfg),
+			Reviewers:    cfg.ProjectReviewers,
+			Labels:       prAMainLabels(cfg.ReleaseBranch),
+			RemoveLabels: []string{backportLabel(cfg.ReleaseBranch)},
 		},
 	}, nil
 }
@@ -497,7 +498,7 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 				return nil, err
 			}
 		}
-		if err := gh.ensurePRLabels(opts.Owner, opts.Repo, existingPR.GetNumber(), opts.Labels); err != nil {
+		if err := gh.applyPRLabels(opts.Owner, opts.Repo, existingPR.GetNumber(), opts.Labels, opts.RemoveLabels); err != nil {
 			return nil, err
 		}
 		return existingPR, nil
