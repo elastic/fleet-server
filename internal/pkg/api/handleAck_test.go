@@ -783,6 +783,35 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// When the resent policy did change (the agent acks a higher revision),
+			// policy_resend is cleared in the SAME update that advances the revision,
+			// so a separate write cannot fail and leave the marker set.
+			name: "policy ack advancing the revision clears policy_resend atomically",
+			agent: &model.Agent{
+				Id:                "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:             &model.AgentMetadata{Version: "8.0.0"},
+				PolicyID:          "ed110be4-c2a0-42b8-adc0-94c2f0569207",
+				PolicyRevisionIdx: 1,
+				PolicyResend:      true,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:2"}`),
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				// A single painless update advances the revision to 2 and clears the
+				// resend marker in the same script.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"rev":2`) &&
+							strings.Contains(s, "policy_resend = false")
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
 			// UNENROLL from an agent that does NOT advertise UNINSTALL support (no
 			// "uninstallable" flag in local_metadata, e.g. an older agent) keeps the
 			// legacy behavior: invalidate credentials immediately and deactivate the
