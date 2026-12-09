@@ -50,6 +50,8 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	// Consume the initial POLICY_CHANGE action produced on the first checkin.
 	initialActionID := AgentCheckinWithBody(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, uninstallableCheckinBody(""))
 	AgentAck(t, ctx, srv, initialActionID, resp.Item.Id, resp.Item.AccessApiKey)
+	initialKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
+	require.NotEmpty(t, initialKeyID, "expected the initial policy to mint a default output key")
 
 	// Give the UNENROLL and REENROLL actions distinct, increasing created_at
 	// timestamps so the episode-token (uninstall_transition_at) record-and-compare
@@ -100,10 +102,14 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 
 	t.Log("Checkin again; the re-enrolled agent receives its policy with a fresh Elasticsearch output key")
 	// CheckinWithBodyToken asserts the POLICY_CHANGE carries a non-empty default
-	// output api_key, i.e. the key invalidated on unenroll was regenerated. The
-	// policy_resend marker is still set at this point: it is cleared only when the
-	// agent acknowledges the policy, so a lost response keeps forcing the resend.
+	// output api_key; comparing the key ID with the initial one below proves the
+	// key invalidated on unenroll was regenerated. The policy_resend marker is
+	// still set at this point: it is cleared only when the agent acknowledges the
+	// policy, so a lost response keeps forcing the resend.
 	_, policyActionID, _ := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE", uninstallableCheckinBody(reenrollAckToken))
+	resentKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
+	require.NotEmpty(t, resentKeyID, "expected the re-sent policy to carry a default output key")
+	require.NotEqual(t, initialKeyID, resentKeyID, "expected the output key revoked on unenroll to be regenerated, not reused")
 
 	t.Log("Ack the policy; Fleet Server clears the resend marker once the agent confirms it applied the re-sent policy")
 	AgentAck(t, ctx, srv, policyActionID, resp.Item.Id, resp.Item.AccessApiKey)
@@ -271,6 +277,18 @@ func reenrollCheckinLongPoll(t *testing.T, ctx context.Context, srv *tserver, ag
 	require.NoError(t, err)
 	require.Failf(t, "expected the checkin to long poll", "got actions: %v", checkinResp.Actions)
 	return ackToken
+}
+
+// defaultOutputAPIKeyID returns the API key ID of the agent's default output
+// recorded on the agent document, or "" when there is none.
+func defaultOutputAPIKeyID(t *testing.T, ctx context.Context, srv *tserver, agentID string) string {
+	t.Helper()
+	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
+	require.NoError(t, err)
+	if out, ok := agent.Outputs["default"]; ok && out != nil {
+		return out.APIKeyID
+	}
+	return ""
 }
 
 // AssertAgentReenrolled reads the agent document and asserts it has left the
