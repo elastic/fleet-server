@@ -1405,11 +1405,22 @@ func processPolicy(ctx context.Context, zlog zerolog.Logger, bulker bulk.Bulk, a
 	}
 
 	r := policy.RevisionFromPolicy(pp.Policy)
+	id := r.String()
+	// For a forced REENROLL resend, append an episode identifier to the action ID
+	// so a stale, same-revision policy ack from before the unenroll cannot be
+	// mistaken for an acknowledgement of this resend (which clears policy_resend).
+	// RevisionFromString ignores a trailing component, so revision parsing is
+	// unaffected; a normal policy change keeps the plain "policy:<id>:<rev>" ID.
+	if agent.PolicyResend {
+		if ep := resendEpisode(agent); ep > 0 {
+			id = fmt.Sprintf("%s:%d", id, ep)
+		}
+	}
 	resp := Action{
 		AgentId:   agent.Id,
 		CreatedAt: pp.Policy.Timestamp,
 		Data:      ad,
-		Id:        r.String(),
+		Id:        id,
 		Type:      POLICYCHANGE,
 	}
 

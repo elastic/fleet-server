@@ -550,6 +550,8 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	origRev := agent.PolicyRevisionIdx
 	currRev := origRev
 	var maxAckedRev int64 = -1
+	episode := resendEpisode(agent)
+	matchedResendEpisode := false
 	vSpan, _ := apm.StartSpan(ctx, "checkPolicyActions", "validate")
 	for _, a := range actionIds {
 		rev, ok := policy.RevisionFromString(a)
@@ -569,18 +571,24 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 				found = true
 				currRev = rev.RevisionIdx
 			}
+			if episode > 0 && ackEpisode(a) == episode {
+				matchedResendEpisode = true
+			}
 		}
 	}
 
 	vSpan.End()
 
-	// Clear the resend marker once the agent acknowledges a policy for its policy
-	// at or past its current revision: that confirms it received and applied the
-	// (re-sent) policy. A forced REENROLL resend sends the current revision, so the
-	// ack often does not advance the revision — clearing only on advance would
-	// leave the marker set and force a resend on every check-in. An older policy
-	// ack (rev < current) does not satisfy this and cannot clear it prematurely.
-	clearPolicyResend := agent.PolicyResend && maxAckedRev >= origRev
+	// Clear the resend marker once the agent acknowledges the forced resend. A
+	// forced REENROLL resend sends the current revision, so the ack often does not
+	// advance the revision — clearing only on advance would leave the marker set
+	// and force a resend on every check-in. When an episode is set the resend
+	// action ID carries it, so clear only on an ack matching the episode; this
+	// prevents a stale, same-revision policy ack from before the unenroll from
+	// clearing the marker prematurely. Without an episode (a reenroll that recorded
+	// no token) fall back to an ack at or past the current revision.
+	clearPolicyResend := agent.PolicyResend &&
+		((episode > 0 && matchedResendEpisode) || (episode == 0 && maxAckedRev >= origRev))
 
 	if !found {
 		// No revision advance (for example the resent revision equals the current
@@ -1034,6 +1042,37 @@ func reenrollWinsBatch(reenrollEligible, unenrollEligible bool, latestReenroll, 
 // not supersede.
 func supersedes(createdAt, token string) bool {
 	return token == "" || beforeRFC3339(token, createdAt)
+}
+
+// resendEpisode derives an integer episode identifier from the agent's episode
+// token (uninstall_transition_at), or 0 when none is set. It is appended to the
+// forced-resend policy action ID (see processPolicy) so a stale, same-revision
+// policy acknowledgement from before the unenroll cannot be mistaken for an
+// acknowledgement of this resend when clearing policy_resend.
+func resendEpisode(agent *model.Agent) int64 {
+	if agent.UninstallTransitionAt == "" {
+		return 0
+	}
+	ts, err := time.Parse(time.RFC3339, agent.UninstallTransitionAt)
+	if err != nil {
+		return 0
+	}
+	return ts.UnixNano()
+}
+
+// ackEpisode returns the episode identifier carried in a policy action ID of the
+// form "policy:<id>:<rev>:<episode>", or 0 when the action ID has no episode
+// component (a normal policy change) or it is not an integer.
+func ackEpisode(actionID string) int64 {
+	split := strings.Split(actionID, ":")
+	if len(split) != 4 {
+		return 0
+	}
+	ep, err := strconv.ParseInt(split[3], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return ep
 }
 
 // handleReenroll processes a REENROLL ack, returning a pending-uninstall agent to

@@ -10,11 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -43,6 +45,13 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		makeUpdatePolicyBody(policyID, newRev, false)
 	}
+}
+
+// episodeNanos returns the forced-resend episode identifier for an RFC3339
+// timestamp (the UnixNano of uninstall_transition_at), matching resendEpisode.
+func episodeNanos(ts string) int64 {
+	p, _ := time.Parse(time.RFC3339, ts)
+	return p.UnixNano()
 }
 
 func TestMakeUpdatePolicyBody(t *testing.T) {
@@ -846,6 +855,55 @@ func TestHandleAckEvents(t *testing.T) {
 						return strings.Contains(s, `"rev":2`) &&
 							strings.Contains(s, "policy_resend = false")
 					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The forced resend for an episode carries that episode in its action
+			// ID. An ack matching the episode confirms the resent policy was applied,
+			// so policy_resend is cleared.
+			name: "policy ack matching the resend episode clears policy_resend",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
+				PolicyRevisionIdx:     1,
+				PolicyResend:          true,
+				UninstallTransitionAt: "2026-12-09T10:00:00Z",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(fmt.Sprintf(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1:%d"}`, episodeNanos("2026-12-09T10:00:00Z"))),
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						return strings.Contains(string(body), `"policy_resend":false`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A stale, same-revision policy ack from before the unenroll has no
+			// episode component, so it must NOT clear policy_resend (the resent
+			// policy has not been acknowledged). No Update must happen.
+			name: "stale policy ack without the resend episode does not clear policy_resend",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
+				PolicyRevisionIdx:     1,
+				PolicyResend:          true,
+				UninstallTransitionAt: "2026-12-09T10:00:00Z",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1"}`),
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				// No Update: the stale ack must not clear the marker.
 				return m
 			},
 		},
