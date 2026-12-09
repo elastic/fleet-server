@@ -704,11 +704,11 @@ func (b *Bulker) freeBlk(blk *bulkT) {
 }
 
 func (b *Bulker) putFlushBuf(buf *bytes.Buffer) {
-	buf.Reset()
 	// Discard a large buffer so the pool does not hold it across GC cycles.
 	if buf.Cap() > maxFlushBufCap {
 		return
 	}
+	buf.Reset()
 	b.flushBufPool.Put(buf)
 }
 

@@ -596,15 +596,16 @@ func TestFlushBufPoolCap(t *testing.T) {
 
 			var reused bool
 			for range poolAttempts {
+				buf.Reset()
 				_, err := buf.WriteString("payload")
 				require.NoError(t, err)
 				b.putFlushBuf(buf)
 
-				bufLen := buf.Len()
-				require.Zero(t, bufLen)
-
 				got, ok := b.flushBufPool.Get().(*bytes.Buffer)
 				require.True(t, ok)
+
+				gotLen := got.Len()
+				require.Zero(t, gotLen)
 
 				if got == buf {
 					reused = true
