@@ -41,7 +41,7 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 	b.ReportAllocs()
 
 	for n := 0; n < b.N; n++ {
-		makeUpdatePolicyBody(policyID, newRev)
+		makeUpdatePolicyBody(policyID, newRev, false)
 	}
 }
 
@@ -49,14 +49,29 @@ func TestMakeUpdatePolicyBody(t *testing.T) {
 	const policyID = "ed110be4-c2a0-42b8-adc0-94c2f0569207"
 	const newRev = 2
 
-	data := makeUpdatePolicyBody(policyID, newRev)
+	t.Run("valid JSON without clearing policy_resend", func(t *testing.T) {
+		data := makeUpdatePolicyBody(policyID, newRev, false)
 
-	var i any
-	err := json.Unmarshal(data, &i)
+		var i any
+		if err := json.Unmarshal(data, &i); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "policy_resend") {
+			t.Fatalf("did not expect policy_resend in body: %s", data)
+		}
+	})
 
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Run("clears policy_resend in the same update", func(t *testing.T) {
+		data := makeUpdatePolicyBody(policyID, newRev, true)
+
+		var i any
+		if err := json.Unmarshal(data, &i); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "policy_resend = false") {
+			t.Fatalf("expected the script to clear policy_resend: %s", data)
+		}
+	})
 }
 
 func TestEventToActionResult(t *testing.T) {
@@ -735,6 +750,34 @@ func TestHandleAckEvents(t *testing.T) {
 							strings.Contains(s, `"policy_resend":true`) &&
 							!strings.Contains(s, `"active"`) &&
 							!strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A forced REENROLL resend sends the agent's CURRENT revision, so when
+			// the agent acks that same revision the revision does not advance. The
+			// policy_resend marker must still be cleared, otherwise every check-in
+			// would force another resend. The only update clears the marker.
+			name: "policy ack at the current revision clears policy_resend",
+			agent: &model.Agent{
+				Id:                "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:             &model.AgentMetadata{Version: "8.0.0"},
+				PolicyID:          "ed110be4-c2a0-42b8-adc0-94c2f0569207",
+				PolicyRevisionIdx: 1,
+				PolicyResend:      true,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1"}`),
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				// The revision does not advance (acked == current), so the only write
+				// is the standalone clear of the resend marker.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						return strings.Contains(string(body), `"policy_resend":false`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},

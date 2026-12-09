@@ -523,7 +523,9 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	// 1) Highest revision number
 
 	found := false
-	currRev := agent.PolicyRevisionIdx
+	origRev := agent.PolicyRevisionIdx
+	currRev := origRev
+	var maxAckedRev int64 = -1
 	vSpan, _ := apm.StartSpan(ctx, "checkPolicyActions", "validate")
 	for _, a := range actionIds {
 		rev, ok := policy.RevisionFromString(a)
@@ -535,14 +537,36 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 			Int64(ecs.RevisionIdx, rev.RevisionIdx).
 			Msg("ack policy revision")
 
-		if ok && rev.PolicyID == agent.PolicyID && rev.RevisionIdx > currRev {
-			found = true
-			currRev = rev.RevisionIdx
+		if ok && rev.PolicyID == agent.PolicyID {
+			if rev.RevisionIdx > maxAckedRev {
+				maxAckedRev = rev.RevisionIdx
+			}
+			if rev.RevisionIdx > currRev {
+				found = true
+				currRev = rev.RevisionIdx
+			}
 		}
 	}
 
 	vSpan.End()
+
+	// Clear the resend marker once the agent acknowledges a policy for its policy
+	// at or past its current revision: that confirms it received and applied the
+	// (re-sent) policy. A forced REENROLL resend sends the current revision, so the
+	// ack often does not advance the revision — clearing only on advance would
+	// leave the marker set and force a resend on every check-in. An older policy
+	// ack (rev < current) does not satisfy this and cannot clear it prematurely.
+	clearPolicyResend := agent.PolicyResend && maxAckedRev >= origRev
+
 	if !found {
+		// No revision advance (for example the resent revision equals the current
+		// one). There is no revision write to piggyback on, so clear the marker on
+		// its own when the agent confirmed it is current.
+		if clearPolicyResend {
+			if err := ack.clearPolicyResend(ctx, zlog, agent.Id); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -560,32 +584,33 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 		}
 	}
 
+	// Clear the resend marker in the same update that advances the revision, so a
+	// failure cannot leave the revision moved on while the marker stays set.
 	err := ack.updateAgentDoc(ctx, zlog,
 		agent.Id,
 		currRev,
-		agent.PolicyID)
+		agent.PolicyID,
+		clearPolicyResend)
 	if err != nil {
 		return err
 	}
 
-	// Clear the resend marker once the agent acknowledges a policy change that
-	// advanced its revision (the `found` guard above requires rev > current). This
-	// confirms the agent received and applied the (re-sent) policy, so the forced
-	// resend is no longer needed. Clearing it only on this forward-progress ack —
-	// not when the policy was sent — keeps the marker in place if the check-in
-	// response is lost, and an older policy acknowledgement (rev <= current) does
-	// not reach here, so it cannot clear the marker prematurely.
-	if agent.PolicyResend {
-		body := bulk.UpdateFields{dl.FieldPolicyResend: false}
-		data, err := body.Marshal()
-		if err != nil {
-			return fmt.Errorf("handlePolicyChange marshal policy_resend: %w", err)
-		}
-		if err := ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, data, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
-			return fmt.Errorf("handlePolicyChange clear policy_resend: %w", err)
-		}
-	}
+	return nil
+}
 
+// clearPolicyResend clears the policy_resend marker on its own, used when the
+// agent acknowledges the re-sent policy without advancing its revision (so there
+// is no revision update to clear it atomically with).
+func (ack *AckT) clearPolicyResend(ctx context.Context, zlog zerolog.Logger, agentID string) error {
+	body := bulk.UpdateFields{dl.FieldPolicyResend: false}
+	data, err := body.Marshal()
+	if err != nil {
+		return fmt.Errorf("clearPolicyResend marshal: %w", err)
+	}
+	if err := ack.bulk.Update(ctx, dl.FleetAgents, agentID, data, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+		return fmt.Errorf("clearPolicyResend update: %w", err)
+	}
+	zlog.Debug().Msg("ack policy: cleared policy_resend marker")
 	return nil
 }
 
@@ -669,12 +694,14 @@ func (ack *AckT) updateAgentDoc(ctx context.Context,
 	agentID string,
 	currRev int64,
 	policyID string,
+	clearPolicyResend bool,
 ) error {
 	span, ctx := apm.StartSpan(ctx, "updateAgentDoc", "update")
 	defer span.End()
 	body := makeUpdatePolicyBody(
 		policyID,
 		currRev,
+		clearPolicyResend,
 	)
 
 	err := ack.bulk.Update(
@@ -1113,18 +1140,31 @@ func isAgentActive(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, age
 //
 // WARNING: This assumes the input data is sanitized.
 
-const kUpdatePolicyPrefix = `{"script":{"lang":"painless","source":"if (ctx._source.policy_id == params.id) {ctx._source.remove('default_api_key_history');ctx._source.` +
-	dl.FieldPolicyRevisionIdx +
-	` = params.rev;ctx._source.` +
-	dl.FieldUpdatedAt +
-	` = params.ts;} else {ctx.op = \"noop\";}","params": {"id":"`
+// makeUpdatePolicyBody builds the painless-script update that advances the
+// agent's policy revision. When clearPolicyResend is true it also clears the
+// policy_resend marker in the same update, so a forced REENROLL resend is cleared
+// atomically with the revision change the agent just acknowledged.
+func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool) []byte {
+	var src bytes.Buffer
+	src.WriteString(`if (ctx._source.policy_id == params.id) {ctx._source.remove('default_api_key_history');ctx._source.`)
+	src.WriteString(dl.FieldPolicyRevisionIdx)
+	src.WriteString(` = params.rev;ctx._source.`)
+	src.WriteString(dl.FieldUpdatedAt)
+	src.WriteString(` = params.ts;`)
+	if clearPolicyResend {
+		src.WriteString(`ctx._source.`)
+		src.WriteString(dl.FieldPolicyResend)
+		src.WriteString(` = false;`)
+	}
+	src.WriteString(`} else {ctx.op = \"noop\";}`)
 
-func makeUpdatePolicyBody(policyID string, newRev int64) []byte {
 	var buf bytes.Buffer
-	buf.Grow(410)
+	buf.Grow(460)
 
 	//  Not pretty, but fast.
-	buf.WriteString(kUpdatePolicyPrefix)
+	buf.WriteString(`{"script":{"lang":"painless","source":"`)
+	buf.Write(src.Bytes())
+	buf.WriteString(`","params": {"id":"`)
 	buf.WriteString(policyID)
 	buf.WriteString(`","rev":`)
 	buf.WriteString(strconv.FormatInt(newRev, 10))
