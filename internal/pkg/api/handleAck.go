@@ -419,19 +419,20 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	if len(invalidateIdxs) == 0 {
 		token := agent.UninstallTransitionAt
 		unenrollEligible := unenrolls.eligible(token)
+		setErrors := func(err error, idxs ...[]int) {
+			for _, group := range idxs {
+				for _, idx := range group {
+					setError(idx, err)
+				}
+			}
+		}
 
 		switch {
 		case (unenrolls.resultFailed && len(reenrolls.idxs) > 0) || (reenrolls.resultFailed && len(unenrolls.idxs) > 0):
 			// One half of an unenroll+reenroll pair failed to record its result.
 			// Fail the other half too and apply no transition, so the agent retries
 			// the whole pair rather than being left on a partial transition.
-			err := errors.New("unenroll/reenroll pair acknowledged only in part; retry both")
-			for _, idx := range reenrolls.idxs {
-				setError(idx, err)
-			}
-			for _, idx := range unenrolls.idxs {
-				setError(idx, err)
-			}
+			setErrors(errors.New("unenroll/reenroll pair acknowledged only in part; retry both"), reenrolls.idxs, unenrolls.idxs)
 		case reenrollWinsBatch(&reenrolls, &unenrolls, token):
 			// An eligible UNENROLL in the same batch (a complete
 			// unenroll-then-reenroll pair) means the agent stopped its components,
@@ -440,21 +441,15 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 			// whole transition.
 			if err := ack.handleReenroll(ctx, zlog, agent, reenrolls.createdAt, unenrollEligible); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
-				for _, idx := range reenrolls.idxs {
-					setError(idx, err)
-				}
+				setErrors(err, reenrolls.idxs)
 				if unenrollEligible {
-					for _, idx := range unenrolls.idxs {
-						setError(idx, err)
-					}
+					setErrors(err, unenrolls.idxs)
 				}
 			}
 		case unenrollEligible:
 			if err := ack.handleUninstallPending(ctx, zlog, agent, unenrolls.createdAt); err != nil {
 				zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
-				for _, idx := range unenrolls.idxs {
-					setError(idx, err)
-				}
+				setErrors(err, unenrolls.idxs)
 			}
 		}
 	}
