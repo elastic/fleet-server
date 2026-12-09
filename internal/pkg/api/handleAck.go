@@ -365,9 +365,8 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 				case TypeReenroll:
 					// REENROLL undoes an UNENROLL while the agent is still pending
 					// uninstall: clear the pending-uninstall state so the agent
-					// resumes normal operation. The policy is re-sent on the next
-					// check-in (the output API keys were invalidated on unenroll, so
-					// the missing-key recovery forces a policy resend).
+					// resumes normal operation, and set the policy_resend marker so
+					// the next check-in re-sends the policy (see handleReenroll).
 					reenrollIdxs = append(reenrollIdxs, n)
 					latestReenrollCreatedAt = laterRFC3339(latestReenrollCreatedAt, action.Timestamp)
 				case TypeMigrate, TypeUninstall:

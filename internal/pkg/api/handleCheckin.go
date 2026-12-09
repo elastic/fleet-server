@@ -531,8 +531,9 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 	// the policy_resend marker. Force the policy resend regardless of the reported
 	// revision or output keys so the agent resumes applying its policy; this covers
 	// agents with only Logstash/Kafka outputs, which have no Elasticsearch output
-	// key to trigger the resend above. The marker is cleared once the policy is
-	// sent (see the policyCh branch below).
+	// key to trigger the resend above. The marker is cleared when the agent
+	// acknowledges the re-sent policy (see handlePolicyChange), not here, so a lost
+	// response keeps forcing the resend until the agent confirms it.
 	if agent.PolicyResend {
 		revID = policy.RevisionForce
 	}
