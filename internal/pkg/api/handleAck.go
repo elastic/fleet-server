@@ -877,11 +877,11 @@ func lastIndex(idxs []int) int {
 // normal operation. It clears the pending-uninstall state (uninstall_pending and
 // uninstall_pending_since) so the agent is no longer awaiting a remote uninstall.
 //
-// It intentionally does not re-mint output API keys here: handleUninstallPending
-// left the output key fields empty while keeping PermissionsHash, so the check-in
-// missing-key recovery forces a policy resend that regenerates the keys. Fleet
-// Server keeps the agent's access key throughout the pending-uninstall state, so
-// no access-key change is needed either.
+// It sets the policy_resend marker so the next check-in re-sends the policy
+// regardless of the agent's reported revision or output keys, which regenerates
+// any Elasticsearch output keys that handleUninstallPending invalidated. It does
+// not re-mint output API keys here, and Fleet Server keeps the agent's access key
+// throughout the pending-uninstall state, so no access-key change is needed.
 func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, reenrollCreatedAt string) error {
 	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
 	defer span.End()
@@ -916,7 +916,12 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 	doc := bulk.UpdateFields{
 		dl.FieldUninstallPending:      false,
 		dl.FieldUninstallPendingSince: nil,
-		dl.FieldUpdatedAt:             now,
+		// Force the next check-in to re-send the policy so the agent resumes
+		// applying it. The marker is honored regardless of the agent's reported
+		// revision or output keys, which is required for agents whose only outputs
+		// (Logstash/Kafka) have no Elasticsearch key to otherwise trigger a resend.
+		dl.FieldPolicyResend: true,
+		dl.FieldUpdatedAt:    now,
 	}
 
 	body, err := doc.Marshal()

@@ -553,6 +553,8 @@ func TestHandleAckEvents(t *testing.T) {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":false`) &&
 							strings.Contains(s, `"uninstall_pending_since":null`) &&
+							// forces the next check-in to re-send the policy
+							strings.Contains(s, `"policy_resend":true`) &&
 							!strings.Contains(s, `"active"`) &&
 							!strings.Contains(s, `"unenrolled_at"`)
 					}), mock.Anything).Return(nil).Once()

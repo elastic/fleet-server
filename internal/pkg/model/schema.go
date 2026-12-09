@@ -210,6 +210,9 @@ type Agent struct {
 	// Deprecated. Use Outputs instead. The policy output permissions hash
 	PolicyOutputPermissionsHash string `json:"policy_output_permissions_hash,omitempty"`
 
+	// Set by Fleet Server when an agent returns to normal operation via a REENROLL acknowledgement, forcing the next check-in to re-send the current policy regardless of the agent's reported revision or output keys (an agent with only Logstash/Kafka outputs has no Elasticsearch output key to trigger the resend otherwise). Cleared once the policy is sent.
+	PolicyResend bool `json:"policy_resend,omitempty"`
+
 	// The current policy revision_idx for the Elastic Agent
 	PolicyRevisionIdx int64 `json:"policy_revision_idx,omitempty"`
 

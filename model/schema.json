@@ -624,6 +624,10 @@
           "type": "string",
           "format": "date-time"
         },
+        "policy_resend": {
+          "description": "Set by Fleet Server when an agent returns to normal operation via a REENROLL acknowledgement, forcing the next check-in to re-send the current policy regardless of the agent's reported revision or output keys (an agent with only Logstash/Kafka outputs has no Elasticsearch output key to trigger the resend otherwise). Cleared once the policy is sent.",
+          "type": "boolean"
+        },
         "unenrollment_started_at": {
           "description": "Date/time the Elastic Agent unenrolled started",
           "type": "string",

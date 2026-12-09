@@ -527,6 +527,16 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 		}
 	}
 
+	// A re-enrolled agent (REENROLL cleared its pending-uninstall state) carries
+	// the policy_resend marker. Force the policy resend regardless of the reported
+	// revision or output keys so the agent resumes applying its policy; this covers
+	// agents with only Logstash/Kafka outputs, which have no Elasticsearch output
+	// key to trigger the resend above. The marker is cleared once the policy is
+	// sent (see the policyCh branch below).
+	if agent.PolicyResend {
+		revID = policy.RevisionForce
+	}
+
 	// Send the policy again if the feature is on and the agent tags changed since the last sent policy
 	p, err := ct.pm.GetPolicy(r.Context(), agent.PolicyID)
 	if err != nil || p == nil {
@@ -640,6 +650,14 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 				}
 				actions = append(actions, *actionResp)
 				agentUpdate = update
+				// Clear the resend marker now that the policy has been sent, so the
+				// forced resend happens only once.
+				if agent.PolicyResend {
+					if agentUpdate == nil {
+						agentUpdate = bulk.UpdateFields{}
+					}
+					agentUpdate[dl.FieldPolicyResend] = false
+				}
 				break LOOP
 			case <-longPoll.C:
 				zlog.Trace().Msg("fire long poll")

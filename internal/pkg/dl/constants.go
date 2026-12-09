@@ -44,6 +44,7 @@ const (
 	FieldPolicyOutputPermissionsHash   = "permissions_hash"
 	FieldPolicyOutputToRetireAPIKeyIDs = "to_retire_api_key_ids" //nolint:gosec // false positive
 	FieldPolicyRevisionIdx             = "policy_revision_idx"
+	FieldPolicyResend                  = "policy_resend"
 	FieldRevisionIdx                   = "revision_idx"
 	FieldUnenrolledReason              = "unenrolled_reason"
 	FiledType                          = "type"
