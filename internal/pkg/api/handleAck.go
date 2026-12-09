@@ -233,6 +233,10 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// longer awaiting a remote uninstall; the policy is re-sent on the next
 	// check-in because the output API keys were invalidated on unenroll).
 	var reenrollIdxs []int
+	// lastReenrollCreatedAt is the created_at of the latest REENROLL action acked
+	// in this request, used to ignore a stale replay that predates the current
+	// pending-uninstall episode.
+	var lastReenrollCreatedAt string
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -360,6 +364,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// check-in (the output API keys were invalidated on unenroll, so
 					// the missing-key recovery forces a policy resend).
 					reenrollIdxs = append(reenrollIdxs, n)
+					lastReenrollCreatedAt = action.Timestamp
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -408,7 +413,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		lastReenroll := lastIndex(reenrollIdxs)
 		switch {
 		case lastReenroll > lastPending:
-			if err := ack.handleReenroll(ctx, zlog, agent); err != nil {
+			if err := ack.handleReenroll(ctx, zlog, agent, lastReenrollCreatedAt); err != nil {
 				zlog.Error().Err(err).Msg("handle reenroll event")
 				for _, idx := range reenrollIdxs {
 					setError(idx, err)
@@ -877,7 +882,7 @@ func lastIndex(idxs []int) int {
 // missing-key recovery forces a policy resend that regenerates the keys. Fleet
 // Server keeps the agent's access key throughout the pending-uninstall state, so
 // no access-key change is needed either.
-func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, reenrollCreatedAt string) error {
 	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
 	defer span.End()
 
@@ -887,6 +892,24 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 	if !agent.UninstallPending {
 		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to clear")
 		return nil
+	}
+
+	// Guard against a stale replay reversing a newer pending-uninstall episode.
+	// The agent may have been unenrolled, re-enrolled, and unenrolled again; a
+	// delayed retry of the first REENROLL ack must not clear the second episode.
+	// Only clear when this REENROLL was created at or after the agent entered the
+	// current episode (uninstall_pending_since). A REENROLL that predates it
+	// reverses an older episode and is ignored.
+	if agent.UninstallPendingSince != "" && reenrollCreatedAt != "" {
+		since, errSince := time.Parse(time.RFC3339, agent.UninstallPendingSince)
+		created, errCreated := time.Parse(time.RFC3339, reenrollCreatedAt)
+		if errSince == nil && errCreated == nil && created.Before(since) {
+			zlog.Info().
+				Str("reenroll_created_at", reenrollCreatedAt).
+				Str("uninstall_pending_since", agent.UninstallPendingSince).
+				Msg("ack reenroll: action predates the current pending-uninstall episode, ignoring stale replay")
+			return nil
+		}
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
