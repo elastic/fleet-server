@@ -31,7 +31,7 @@ func TestEnsureMajorMinorNextReleaseRequiresExistingBase(t *testing.T) {
 func TestLabelHelpers(t *testing.T) {
 	require.Equal(t, "backport-"+testReleaseBranch, backportLabel(testReleaseBranch))
 
-	labels := prAMainLabels()
+	labels := prAMainLabels(testReleaseBranch)
 	require.True(t, contains(labels, mergeLabelFFDay))
 	require.False(t, contains(labels, "backport-"+testReleaseBranch), "PR-A must not carry backport label (would backport next-minor bump)")
 	require.False(t, contains(labels, mergeLabelAfterImages), "PR-A must not include merge:3-after-images (PR-C omitted)")
@@ -42,12 +42,10 @@ func TestLabelHelpers(t *testing.T) {
 }
 
 func TestPRAMainRemoveLabelsPolicy(t *testing.T) {
-	// Mirrors prepMainBackportAndVersion: create labels omit backport-*, RemoveLabels clears leftovers.
 	wantRemove := backportLabel(testReleaseBranch)
-	require.Equal(t, "backport-"+testReleaseBranch, wantRemove)
-	require.False(t, contains(prAMainLabels(), wantRemove))
+	require.False(t, contains(prAMainLabels(testReleaseBranch), wantRemove))
 	opts := prOptions{
-		Labels:       prAMainLabels(),
+		Labels:       prAMainLabels(testReleaseBranch),
 		RemoveLabels: []string{wantRemove},
 	}
 	require.Equal(t, []string{wantRemove}, opts.RemoveLabels)

@@ -31,7 +31,7 @@ type prOptions struct {
 	Draft        bool
 	Reviewers    []string
 	Labels       []string
-	RemoveLabels []string // removed on create/reuse (e.g. leftover backport-* on PR-A)
+	RemoveLabels []string
 }
 
 // newGitHubClient creates a new GitHub API client.

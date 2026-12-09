@@ -38,10 +38,7 @@ func backportLabel(releaseBranch string) string {
 	return fmt.Sprintf("backport-%s", releaseBranch)
 }
 
-func prAMainLabels() []string {
-	// Do not put backport-{branch} on PR-A: that PR bumps main to the next minor and
-	// also adds the Mergify rule for the same label, so the label would backport the
-	// next-minor bump onto the frozen release branch.
+func prAMainLabels(releaseBranch string) []string {
 	return []string{labelRelease, "impact:critical", labelSkipChangelog, labelTeamAutomation, mergeLabelFFDay}
 }
 
@@ -117,9 +114,6 @@ type workflowPRResult struct {
 func RunMajorMinorRelease(cfg *ReleaseConfig) error {
 	println("=== Starting Major/Minor Release Workflow ===")
 
-	// Feature freeze does not use LatestRelease. Skipping ensureLatestRelease avoids a
-	// GitHub lookup that fails for the first release of a new major (no prior same-major tag).
-
 	if err := validateReleaseConfig(cfg); err != nil {
 		return err
 	}
@@ -173,7 +167,7 @@ func RunMajorMinorRelease(cfg *ReleaseConfig) error {
 	if err := repo.checkoutBranch(releaseBranch); err != nil {
 		return err
 	}
-	if err := repo.push("origin", cfg.GitHubToken, cfg.ProjectOwner, cfg.ProjectRepo); err != nil {
+	if err := repo.push("origin", cfg.GitHubToken); err != nil {
 		return err
 	}
 
@@ -221,7 +215,7 @@ func prepMainBackportAndVersion(repo *gitRepo, cfg *ReleaseConfig) (workflowPR, 
 			Base:         cfg.BaseBranch,
 			Body:         prAMainBody(cfg),
 			Reviewers:    cfg.ProjectReviewers,
-			Labels:       prAMainLabels(),
+			Labels:       prAMainLabels(cfg.ReleaseBranch),
 			RemoveLabels: []string{backportLabel(cfg.ReleaseBranch)},
 		},
 	}, nil
@@ -480,16 +474,10 @@ func formatWorkflowPRLine(index int, result workflowPRResult) string {
 }
 
 // finalizePR pushes a branch when it has new commits and creates or reuses an open PR.
-// When an open PR already exists, local commits are still pushed first so a rerun does
-// not leave the remote tip behind. When the branch has nothing new to push, it still
-// resolves a related open or merged PR so workflow summaries always list every expected slot.
+// When the branch has nothing new to push, it still resolves a related open or merged PR
+// so workflow summaries always list every expected slot.
 func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch string, opts prOptions) (*github.PullRequest, error) {
 	if err := repo.checkoutBranch(branchName); err != nil {
-		return nil, err
-	}
-
-	existingPR, found, err := gh.findOpenPR(opts.Owner, opts.Repo, opts.Head, opts.Base)
-	if err != nil {
 		return nil, err
 	}
 
@@ -497,13 +485,19 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 	if err != nil {
 		return nil, err
 	}
-	if ahead {
-		if err := repo.push("origin", token, opts.Owner, opts.Repo); err != nil {
-			return nil, err
-		}
-	}
 
+	existingPR, found, err := gh.findOpenPR(opts.Owner, opts.Repo, opts.Head, opts.Base)
+	if err != nil {
+		return nil, err
+	}
 	if found {
+		// Push any local prep commits before reusing the open PR so a re-run that
+		// corrected the branch is reflected on GitHub.
+		if ahead {
+			if err := repo.push("origin", token); err != nil {
+				return nil, err
+			}
+		}
 		if err := gh.applyPRLabels(opts.Owner, opts.Repo, existingPR.GetNumber(), opts.Labels, opts.RemoveLabels); err != nil {
 			return nil, err
 		}
@@ -512,15 +506,19 @@ func finalizePR(repo *gitRepo, gh *gitHubClient, token, branchName, baseBranch s
 
 	if !ahead {
 		printf("No new commits on %s compared to %s; skipping push and PR creation\n", branchName, baseBranch)
-		related, relatedFound, err := gh.findRelatedPR(opts.Owner, opts.Repo, opts.Head, opts.Base, opts.Title)
+		related, found, err := gh.findRelatedPR(opts.Owner, opts.Repo, opts.Head, opts.Base, opts.Title)
 		if err != nil {
 			return nil, err
 		}
-		if relatedFound {
+		if found {
 			printf("Related PR #%d (%s): %s\n", related.GetNumber(), prDisplayState(related), related.GetHTMLURL())
 			return related, nil
 		}
 		return nil, nil
+	}
+
+	if err := repo.push("origin", token); err != nil {
+		return nil, err
 	}
 
 	return gh.createPR(opts)
