@@ -50,6 +50,7 @@ func prepareFindAction() *dsl.Tmpl {
 	filter := root.Query().Bool().Filter()
 	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
 	root.Size(1)
+	// Return only the fields that callers use.
 	root.Source().Includes(FieldActionID, FiledType, FieldNamespaces, FieldTraceparent)
 	tmpl.MustResolve(root)
 	return tmpl
@@ -104,6 +105,7 @@ func createBaseActionsQuery() (tmpl *dsl.Tmpl, root, filter *dsl.Node) {
 	return //nolint:nakedret // simple function
 }
 
+// FindAction returns an action by id with only its metadata fields.
 func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option) (model.Action, error) {
 	o := newOption(FleetActions, opts...)
 	query, err := QueryAction.RenderOne(FieldActionID, id)
@@ -117,6 +119,7 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 	if res == nil || len(res.Hits) == 0 {
 		return model.Action{}, ErrNotFound
 	}
+	// QueryAction includes only metadata fields so action holds only those fields.
 	var action model.Action
 	if err := res.Hits[0].Unmarshal(&action); err != nil {
 		return model.Action{}, err
