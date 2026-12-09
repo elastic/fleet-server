@@ -54,6 +54,51 @@ func episodeNanos(ts string) int64 {
 	return p.UnixNano()
 }
 
+func TestReenrollWinsBatch(t *testing.T) {
+	const earlier, later = "2026-12-09T10:00:00Z", "2026-12-09T11:00:00Z"
+	tests := []struct {
+		name                               string
+		reenrollEligible, unenrollEligible bool
+		latestReenroll, latestUnenroll     string
+		reenrollIdxs, unenrollIdxs         []int
+		want                               bool
+	}{
+		{name: "reenroll not eligible", reenrollEligible: false, unenrollEligible: true, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: false},
+		{name: "only reenroll eligible", reenrollEligible: true, unenrollEligible: false, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: true},
+		{name: "newer reenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: later, latestUnenroll: earlier, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: true},
+		{name: "newer unenroll wins regardless of request order", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: later, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: false},
+		{name: "equal timestamps fall back to request order (reenroll last)", reenrollEligible: true, unenrollEligible: true, latestReenroll: earlier, latestUnenroll: earlier, reenrollIdxs: []int{1}, unenrollIdxs: []int{0}, want: true},
+		{name: "missing timestamps fall back to request order (unenroll last)", reenrollEligible: true, unenrollEligible: true, reenrollIdxs: []int{0}, unenrollIdxs: []int{1}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reenrollWinsBatch(tc.reenrollEligible, tc.unenrollEligible, tc.latestReenroll, tc.latestUnenroll, tc.reenrollIdxs, tc.unenrollIdxs)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestResendEpisode(t *testing.T) {
+	assert.Zero(t, resendEpisode(&model.Agent{}), "no token")
+	assert.Zero(t, resendEpisode(&model.Agent{UninstallTransitionAt: "not-a-time"}), "unparseable token")
+	assert.Equal(t, episodeNanos("2026-12-09T10:00:00Z"), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00Z"}))
+	// Kibana-created actions carry fractional seconds; they must parse too.
+	assert.Equal(t, episodeNanos("2026-12-09T10:00:00.123Z"), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00.123Z"}))
+	assert.NotEqual(t, resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00Z"}), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00.123Z"}))
+}
+
+func TestAckEpisode(t *testing.T) {
+	tests := map[string]int64{
+		"policy:p1:1":       0,
+		"policy:p1:1:12345": 12345,
+		"policy:p1:1:abc":   0,
+		"policy:p1:1:2:3":   0,
+	}
+	for actionID, want := range tests {
+		assert.Equal(t, want, ackEpisode(actionID), actionID)
+	}
+}
+
 func TestMakeUpdatePolicyBody(t *testing.T) {
 	const policyID = "ed110be4-c2a0-42b8-adc0-94c2f0569207"
 	const newRev = 2
@@ -1033,6 +1078,36 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, "policy_resend = false") &&
+							strings.Contains(s, "uninstall_transition_at == params.transitionAt") &&
+							strings.Contains(s, `"transitionAt":"2026-12-09T10:00:00Z"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// When the resent policy also advanced the revision, the marker is
+			// cleared in the same update that advances it, still guarded by the
+			// episode token the ack was validated against.
+			name: "policy ack advancing the revision with the resend episode clears policy_resend guarded by the token",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
+				PolicyRevisionIdx:     1,
+				PolicyResend:          true,
+				UninstallTransitionAt: "2026-12-09T10:00:00Z",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(fmt.Sprintf(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:2:%d"}`, episodeNanos("2026-12-09T10:00:00Z"))),
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"rev":2`) &&
+							strings.Contains(s, "policy_resend = false") &&
 							strings.Contains(s, "uninstall_transition_at == params.transitionAt") &&
 							strings.Contains(s, `"transitionAt":"2026-12-09T10:00:00Z"`)
 					}), mock.Anything).Return(nil).Once()

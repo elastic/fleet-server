@@ -629,7 +629,7 @@
           "type": "boolean"
         },
         "uninstall_transition_at": {
-          "description": "created_at of the UNENROLL or REENROLL action that last changed the agent's pending-uninstall state. Monotonically increasing: Fleet Server ignores an UNENROLL or REENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode.",
+          "description": "created_at of the last UNENROLL or REENROLL action applied to the agent. Monotonically increasing: Fleet Server ignores an UNENROLL or REENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. It also identifies the forced policy resend, so only an acknowledgement of that resend clears policy_resend.",
           "type": "string",
           "format": "date-time"
         },

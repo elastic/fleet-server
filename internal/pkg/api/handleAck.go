@@ -922,9 +922,9 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 	// last applied transition belongs to an episode the agent has already left
 	// (for example a duplicate UNENROLL ack arriving after a REENROLL). Acting on
 	// it would re-enter pending uninstall and invalidate the freshly minted output
-	// keys. An empty token (never transitioned) or an UNENROLL that failed to
-	// persist leaves the token unchanged, so a genuine retry still applies.
-	if !beforeRFC3339(agent.UninstallTransitionAt, unenrollCreatedAt) && agent.UninstallTransitionAt != "" {
+	// keys. An UNENROLL whose state write failed leaves the token unchanged, so its
+	// retry still applies unless a REENROLL recorded a newer token in the meantime.
+	if !supersedes(unenrollCreatedAt, agent.UninstallTransitionAt) {
 		zlog.Info().
 			Str("unenroll_created_at", unenrollCreatedAt).
 			Str("uninstall_transition_at", agent.UninstallTransitionAt).
