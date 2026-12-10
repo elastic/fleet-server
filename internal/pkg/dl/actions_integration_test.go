@@ -44,13 +44,9 @@ func TestSearchActionsQuery(t *testing.T) {
 			FieldMaxSeqNo:   maxSeqNo,
 			FieldExpiration: now,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		res, err := findActionsHits(ctx, bulker, index, query, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		foundActions, err := hitsToActions(res.Hits)
 		if err != nil {
 			t.Fatal(err)
