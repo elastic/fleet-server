@@ -1,0 +1,8 @@
+kind: bug-fix
+summary: Fix FIPS Fleet Server panic when the OpenSSL FIPS provider supports ML-KEM
+description: >-
+  FIPS builds of Fleet Server no longer offer hybrid ML-KEM key exchange in TLS. Some OpenSSL FIPS
+  providers, such as the Chainguard 3.6.0 module, support ML-KEM but refuse to import a key from its
+  seed, which made Fleet Server panic on its first outgoing TLS connection.
+component: fleet-server
+issue: https://github.com/elastic/fleet-server/issues/8457
