@@ -1358,7 +1358,7 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 	const policyID = "policy1"
 	newAgent := func() *model.Agent {
 		return &model.Agent{
-			Id:                "agent1",
+			Id:                "agent-id",
 			PolicyID:          policyID,
 			PolicyRevisionIdx: 1,
 			Outputs: map[string]*model.PolicyOutput{
@@ -1378,7 +1378,7 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 		bulker.On("GetBulker", "default").Return(nil)
 		bulker.On("APIKeyInvalidate", mock.Anything, []string{"reassigned", "legacy"}).Return(nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
-		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 		ack := &AckT{bulk: bulker}
 
 		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":2")
@@ -1394,7 +1394,7 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "reassigned", "legacy"}).Return(nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
-		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
 		ack := &AckT{bulk: bulker}
 
 		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":3")

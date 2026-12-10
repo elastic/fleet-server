@@ -2368,7 +2368,7 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	const policyID = "policy-id"
 	newAgent := func() *model.Agent {
 		return &model.Agent{
-			ESDocument:        model.ESDocument{Id: "agent-id"},
+			Id:                "agent-id",
 			Agent:             &model.AgentMetadata{ID: "agent-id"},
 			PolicyID:          policyID,
 			AgentPolicyID:     policyID,
