@@ -13,9 +13,14 @@ import (
 	"testing"
 
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
+	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
+	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 )
 
@@ -77,6 +82,71 @@ func TestNewParsedPolicy(t *testing.T) {
 			require.Equal(t, expectedSha2, defaultOutput.Role.Sha2)
 		})
 	}
+}
+
+// TestNewParsedPolicyStampsRetirementRecords verifies that a key retired while preparing a
+// parsed policy is parked with that policy's ID and revision. Without the stamp the record
+// looks legacy and an ack for an older revision would retire the key prematurely.
+func TestNewParsedPolicyStampsRetirementRecords(t *testing.T) {
+	const (
+		policyID    = "policy-id"
+		revisionIdx = int64(5)
+		oldKeyID    = "old-key-id"
+		oldSecretID = "old-secret-id"
+	)
+
+	var d model.PolicyData
+	require.NoError(t, json.Unmarshal([]byte(minified), &d))
+	m := model.Policy{PolicyID: policyID, RevisionIdx: revisionIdx, Data: &d}
+
+	pp, err := NewParsedPolicy(t.Context(), nil, m)
+	require.NoError(t, err)
+
+	output, ok := pp.Outputs["default"]
+	require.True(t, ok)
+	assert.Equal(t, policyID, output.PolicyID)
+	assert.Equal(t, revisionIdx, output.RevisionIdx)
+
+	bulker := ftesting.NewMockBulk()
+	newKey := bulk.APIKey{ID: "new-key-id", Key: "new-key"}
+	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(&newKey, nil).Once()
+	bulker.On("WriteSecret", mock.Anything, newKey.Agent()).Return("new-secret-id", nil).Once()
+	var updateBody []byte
+	bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) { updateBody = args.Get(3).([]byte) }).
+		Return(nil).Once()
+
+	// The persisted key belongs to a different output type, which forces a new key and
+	// parks the old one for retirement.
+	agent := &model.Agent{
+		Id: "agent-id",
+		Outputs: map[string]*model.PolicyOutput{
+			"default": {
+				Type:            OutputTypeOTLP,
+				APIKey:          "$co.elastic.secret{" + oldSecretID + "}",
+				APIKeyID:        oldKeyID,
+				PermissionsHash: output.Role.Sha2,
+			},
+		},
+	}
+	err = output.Prepare(t.Context(), testlog.SetLogger(t), bulker, agent, pp.Policy.Data.Outputs)
+	require.NoError(t, err)
+	bulker.AssertExpectations(t)
+
+	var req struct {
+		Script struct {
+			Params map[string]json.RawMessage `json:"params"`
+		} `json:"script"`
+	}
+	require.NoError(t, json.Unmarshal(updateBody, &req))
+	var record model.ToRetireAPIKeyIdsItems
+	require.NoError(t, json.Unmarshal(req.Script.Params[dl.FieldPolicyOutputToRetireAPIKeyIDs], &record))
+
+	assert.Equal(t, oldKeyID, record.ID)
+	assert.Equal(t, oldSecretID, record.SecretID)
+	assert.Equal(t, policyID, record.PolicyID)
+	assert.Equal(t, revisionIdx, record.RevisionIdx)
 }
 
 func TestNewParsedPolicyNoES(t *testing.T) {

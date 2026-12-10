@@ -52,7 +52,7 @@ type Output struct {
 	ServiceToken string
 	Role         *RoleT
 
-	// We need below fields to ensure we only retire API keys after an agent has updated to new policy
+	// PolicyID and RevisionIdx belongs to the policy that is preparing this output.
 	PolicyID    string
 	RevisionIdx int64
 }
