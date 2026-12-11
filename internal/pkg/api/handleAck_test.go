@@ -666,11 +666,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		context.Background(), []string{"toRetire1"}).
 		Return(nil)
 
-<<<<<<< HEAD
 	bulkerFn := func() *ftesting.MockBulk {
-=======
-	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
->>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 			Hits: []es.HitT{{
@@ -700,11 +696,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 
 	remoteBulker := ftesting.NewMockBulk()
 
-<<<<<<< HEAD
 	bulkerFn := func() *ftesting.MockBulk {
-=======
-	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
->>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 			Hits: []es.HitT{}}, nil).Once()
