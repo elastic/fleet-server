@@ -620,7 +620,7 @@ func genNotice(ctx context.Context, fips bool) error {
 // getModules returns a list of direct and indirect modules that are used by the main package and its dependencies.
 // Test and tooling packages are excluded.
 func getModules(extraTags ...string) ([]string, error) {
-	tags := append([]string{"linux", "darwin", osWindows}, extraTags...) //nolint:goconst // platform name list
+	tags := append([]string{"linux", "darwin", osWindows}, extraTags...)
 	args := []string{
 		cmdList,
 		"-deps",
