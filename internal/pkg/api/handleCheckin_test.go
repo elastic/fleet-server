@@ -2382,9 +2382,9 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 			},
 		}
 	}
-	newCheckin := func(bulker *ftesting.MockBulk) *CheckinT {
+	newCheckin := func(bulker *ftesting.MockBulk, latestRev int64) *CheckinT {
 		pm := &mockPolicyMonitor{}
-		pm.On("LatestRev", mock.Anything, policyID).Return(int64(3))
+		pm.On("LatestRev", mock.Anything, policyID).Return(latestRev)
 		return &CheckinT{cfg: &config.Server{}, bulker: bulker, pm: pm}
 	}
 	reqFor := func(rev int64) *CheckinRequest {
@@ -2396,7 +2396,7 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
 
-		_, _, err := newCheckin(bulker).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(2))
+		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(2))
 		require.NoError(t, err)
 
 		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
@@ -2409,9 +2409,23 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
 
-		_, _, err := newCheckin(bulker).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
+		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
 		require.NoError(t, err)
 
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("reported revision ahead of the monitor forces a resend and still retires the key", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+
+		revIDX, opts, err := newCheckin(bulker, 2).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
+		require.NoError(t, err)
+
+		assert.Equal(t, policy.RevisionForce, revIDX)
+		assert.Len(t, opts, 2)
 		bulker.AssertExpectations(t)
 	})
 }

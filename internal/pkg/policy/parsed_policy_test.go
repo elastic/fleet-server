@@ -114,7 +114,11 @@ func TestNewParsedPolicyStampsRetirementRecords(t *testing.T) {
 	bulker.On("WriteSecret", mock.Anything, newKey.Agent()).Return("new-secret-id", nil).Once()
 	var updateBody []byte
 	bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).
-		Run(func(args mock.Arguments) { updateBody = args.Get(3).([]byte) }).
+		Run(func(args mock.Arguments) {
+			body, ok := args.Get(3).([]byte)
+			assert.Truef(t, ok, "expected Update body of type []byte, got %T", args.Get(3))
+			updateBody = body
+		}).
 		Return(nil).Once()
 
 	// The persisted key belongs to a different output type, which forces a new key and

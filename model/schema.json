@@ -440,11 +440,11 @@
             "type": "string"
           },
           "policy_id": {
-            "description": "ID of the policy whose preparation retired the API key. The key is only invalidated once the agent reports or acks that policy at revision_idx or later. Empty for records that predate this field.",
+            "description": "ID of the policy being prepared when this retirement record was created. Empty for records that predate this field. API keys are not invalidated if the agent reports running this policy at an earlier revision.",
             "type": "string"
           },
           "revision_idx": {
-            "description": "Revision of policy_id whose preparation retired the API key. The key is only invalidated once the agent reports or acks this revision or a later one. Empty for records that predate this field.",
+            "description": "Revision of policy_id being prepared when this retirement record was created. If the agent reports running policy_id, API keys are only invalidated once the reported revision is greater than or equal to this value. Empty for records that predate this field.",
             "type": "integer"
           }
         }

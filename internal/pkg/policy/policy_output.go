@@ -256,7 +256,7 @@ func (p *Output) prepareElasticsearch(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up default output key.")
 
-		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeElasticsearch, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeElasticsearch, output, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -325,17 +325,7 @@ func (p *Output) prepareOTLP(
 		// mOTLP → external transition: park a retirement record on this entry and clear the
 		// active key fields. The entry persists so the ack/checkin gate can retire the key —
 		// the same deferred pattern used by retireRemovedOutputs for surviving outputs.
-		retiring := model.ToRetireAPIKeyIdsItems{
-			ID:          prev.APIKeyID,
-			RetiredAt:   time.Now().UTC().Format(time.RFC3339),
-			Output:      p.Name,
-			OutputType:  prev.Type,
-			PolicyID:    p.PolicyID,
-			RevisionIdx: p.RevisionIdx,
-		}
-		if secretID, ok := secret.ParseSecretReference(prev.APIKey); ok {
-			retiring.SecretID = secretID
-		}
+		retiring := p.newRetirementRecord(p.Name, prev)
 		fields := map[string]any{
 			dl.FieldPolicyOutputToRetireAPIKeyIDs: retiring,
 			dl.FieldPolicyOutputAPIKeyID:          "",
@@ -420,7 +410,7 @@ func (p *Output) prepareOTLP(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up OTLP output key.")
 
-		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeOTLP, output, p.Role, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeOTLP, output, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -603,6 +593,21 @@ func renderRemoveOutputPainlessScript(outputName string) ([]byte, error) {
 	})
 }
 
+func (p *Output) newRetirementRecord(outputName string, retired *model.PolicyOutput) model.ToRetireAPIKeyIdsItems {
+	record := model.ToRetireAPIKeyIdsItems{
+		ID:          retired.APIKeyID,
+		RetiredAt:   time.Now().UTC().Format(time.RFC3339),
+		Output:      outputName,
+		OutputType:  retired.Type,
+		PolicyID:    p.PolicyID,
+		RevisionIdx: p.RevisionIdx,
+	}
+	if secretID, ok := secret.ParseSecretReference(retired.APIKey); ok {
+		record.SecretID = secretID
+	}
+	return record
+}
+
 // parkRetirementRecord appends a single retirement record to the named output's
 // to_retire_api_key_ids list on the agent document. The painless script uses a
 // contains() check, so re-parking an identical record after a partial failure is
@@ -694,17 +699,7 @@ func (p *Output) retireRemovedOutputs(
 			return r.ID == agentOutput.APIKeyID
 		})
 		if agentOutput.APIKeyID != "" && !alreadyParked {
-			retiring := model.ToRetireAPIKeyIdsItems{
-				ID:          agentOutput.APIKeyID,
-				RetiredAt:   time.Now().UTC().Format(time.RFC3339),
-				Output:      agentOutputName,
-				OutputType:  agentOutput.Type,
-				PolicyID:    p.PolicyID,
-				RevisionIdx: p.RevisionIdx,
-			}
-			if secretID, ok := secret.ParseSecretReference(agentOutput.APIKey); ok {
-				retiring.SecretID = secretID
-			}
+			retiring := p.newRetirementRecord(agentOutputName, agentOutput)
 			if err := parkRetirementRecord(ctx, zlog, bulker, agent.Id, survivingOutputName, retiring); err != nil {
 				return err
 			}
@@ -809,7 +804,6 @@ func (p *Output) persistNewOutputAPIKey(
 	agent *model.Agent,
 	agentDocType string,
 	output *model.PolicyOutput,
-	role *RoleT,
 	outputAPIKey *apikey.APIKey,
 	secretCandidateCollector OutputSecretCandidateCollector,
 ) error {
@@ -823,22 +817,11 @@ func (p *Output) persistNewOutputAPIKey(
 	fields := map[string]any{
 		dl.FieldPolicyOutputAPIKey:          apiKeyRef,
 		dl.FieldPolicyOutputAPIKeyID:        outputAPIKey.ID,
-		dl.FieldPolicyOutputPermissionsHash: role.Sha2,
+		dl.FieldPolicyOutputPermissionsHash: p.Role.Sha2,
 		dl.FiledType:                        agentDocType,
 	}
 	if output.APIKeyID != "" {
-		retiring := model.ToRetireAPIKeyIdsItems{
-			ID:          output.APIKeyID,
-			RetiredAt:   time.Now().UTC().Format(time.RFC3339),
-			Output:      outputName,
-			OutputType:  output.Type,
-			PolicyID:    p.PolicyID,
-			RevisionIdx: p.RevisionIdx,
-		}
-		if secretID, ok := secret.ParseSecretReference(output.APIKey); ok {
-			retiring.SecretID = secretID
-		}
-		fields[dl.FieldPolicyOutputToRetireAPIKeyIDs] = retiring
+		fields[dl.FieldPolicyOutputToRetireAPIKeyIDs] = p.newRetirementRecord(outputName, output)
 	}
 
 	// Using painless script to append the old keys to the history
@@ -874,6 +857,6 @@ func (p *Output) persistNewOutputAPIKey(
 	output.Type = agentDocType
 	output.APIKey = apiKeyRef
 	output.APIKeyID = outputAPIKey.ID
-	output.PermissionsHash = role.Sha2 // for the sake of consistency
+	output.PermissionsHash = p.Role.Sha2 // for the sake of consistency
 	return nil
 }
