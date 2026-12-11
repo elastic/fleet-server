@@ -14,8 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/elastic/elastic-transport-go/v8/elastictransport"
-	"github.com/elastic/go-elasticsearch/v9"
+	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,10 +31,10 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func newESClient(t *testing.T, transport http.RoundTripper) *elasticsearch.Client {
 	t.Helper()
-	cli, err := elasticsearch.New(
-		elasticsearch.WithAddresses("http://localhost:9200"),
-		elasticsearch.WithTransportOptions(elastictransport.WithTransport(transport)),
-	)
+	cli, err := elasticsearch.NewClient(elasticsearch.Config{
+		Addresses: []string{"http://localhost:9200"},
+		Transport: transport,
+	})
 	require.NoError(t, err)
 	return cli
 }
