@@ -284,13 +284,9 @@ func TestSelfMonitor_DefaultPolicy_Degraded(t *testing.T) {
 
 	// add an active token
 	activeToken := model.EnrollmentAPIKey{
-<<<<<<< HEAD
 		ESDocument: model.ESDocument{
 			Id: xid.New().String(),
 		},
-=======
-		Id:       xid.New().String(),
->>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 		Active:   true,
 		APIKey:   "d2JndlFIWUJJUVVxWDVia2NJTV86X0d6ZmljZGNTc1d4R1otbklrZFFRZw==",
 		APIKeyID: xid.New().String(),
@@ -581,13 +577,9 @@ func TestSelfMonitor_SpecificPolicy_Degraded(t *testing.T) {
 
 	// add an active token
 	activeToken := model.EnrollmentAPIKey{
-<<<<<<< HEAD
 		ESDocument: model.ESDocument{
 			Id: xid.New().String(),
 		},
-=======
-		Id:       xid.New().String(),
->>>>>>> f6b9190 (chore: fix golangci-lint findings in handleCheckin and handleAck tests (#8370))
 		Active:   true,
 		APIKey:   "d2JndlFIWUJJUVVxWDVia2NJTV86X0d6ZmljZGNTc1d4R1otbklrZFFRZw==",
 		APIKeyID: xid.New().String(),
