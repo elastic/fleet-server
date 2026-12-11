@@ -2410,6 +2410,74 @@ func TestProcessPolicyDetails(t *testing.T) {
 	})
 }
 
+// the agent doc records revision 1, the agent runs revision 2 with key1, and revision 3 parked
+// key1. A check-in reporting revision 2 must not retire key1; one reporting revision 3 must.
+func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
+	const policyID = "policy-id"
+	newAgent := func() *model.Agent {
+		return &model.Agent{
+			Id:                "agent-id",
+			Agent:             &model.AgentMetadata{ID: "agent-id"},
+			PolicyID:          policyID,
+			AgentPolicyID:     policyID,
+			PolicyRevisionIdx: 1,
+			Outputs: map[string]*model.PolicyOutput{
+				"default": {
+					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
+						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
+					},
+				},
+			},
+		}
+	}
+	newCheckin := func(bulker *ftesting.MockBulk, latestRev int64) *CheckinT {
+		pm := &mockPolicyMonitor{}
+		pm.On("LatestRev", mock.Anything, policyID).Return(latestRev)
+		return &CheckinT{cfg: &config.Server{}, bulker: bulker, pm: pm}
+	}
+	reqFor := func(rev int64) *CheckinRequest {
+		id := policyID
+		return &CheckinRequest{AgentPolicyId: &id, PolicyRevisionIdx: &rev}
+	}
+
+	t.Run("recorded=1 reported=2 parked=3 keeps the key", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+
+		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(2))
+		require.NoError(t, err)
+
+		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
+	})
+
+	t.Run("reported revision reaching the parking revision retires the key", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+
+		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("reported revision ahead of the monitor forces a resend and still retires the key", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+
+		revIDX, opts, err := newCheckin(bulker, 2).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
+		require.NoError(t, err)
+
+		assert.Equal(t, policy.RevisionForce, revIDX)
+		assert.Len(t, opts, 2)
+		bulker.AssertExpectations(t)
+	})
+}
+
 // TestProcessPolicyRemoteESServiceTokenSecretPaths ensures secret_path does not
 // contain service_token for remote ES output as they are stripped before sending the policy to the agents
 
