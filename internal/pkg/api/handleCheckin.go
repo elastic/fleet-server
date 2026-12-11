@@ -865,7 +865,7 @@ func (ct *CheckinT) storeUpgradeDetails(ctx context.Context, agent *model.Agent,
 	if resultErr != nil {
 		zerolog.Ctx(ctx).Error().Err(resultErr).Str(ecs.ActionID, details.ActionId).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
 func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) (string, error) {
@@ -903,7 +903,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		if err != nil {
 			return ver, err
 		}
-		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
@@ -940,7 +940,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	if err != nil {
 		return ver, err
 	}
-	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated

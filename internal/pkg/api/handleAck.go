@@ -434,12 +434,9 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 	// Convert ack event to action result document
 	acr := eventToActionResult(agent.Id, action.Type, action.Namespaces, ev)
 
-	// Save action result document. UPGRADE results are not refreshed.
-	var createOpts []bulk.Opt
-	if action.Type != TypeUpgrade {
-		createOpts = append(createOpts, bulk.WithRefresh())
-	}
-	if err := dl.CreateActionResult(ctx, ack.bulk, acr, createOpts...); err != nil {
+	// Save action result document. Results are not refreshed: Fleet Server never reads them and
+	// forced refreshes saturate system_write under high fan-out.
+	if err := dl.CreateActionResult(ctx, ack.bulk, acr); err != nil {
 		zlog.Error().Err(err).Str(ecs.AgentID, agent.Agent.ID).Str(ecs.ActionID, action.Id).Msg("create action result")
 		return err
 	}
@@ -604,7 +601,6 @@ func (ack *AckT) updateAgentDoc(ctx context.Context,
 		dl.FleetAgents,
 		agentID,
 		body,
-		bulk.WithRefresh(),
 		bulk.WithRetryOnConflict(3),
 	)
 
@@ -701,7 +697,7 @@ func (ack *AckT) handleUnenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		return fmt.Errorf("handleUnenroll marshal: %w", err)
 	}
 
-	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUnenroll update: %w", err)
 	}
 
@@ -820,7 +816,7 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 		return fmt.Errorf("handleUninstallPending marshal: %w", err)
 	}
 
-	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUninstallPending update: %w", err)
 	}
 
@@ -863,7 +859,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 		return fmt.Errorf("handleUpgrade marshal: %w", err)
 	}
 
-	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUpgrade update: %w", err)
 	}
 

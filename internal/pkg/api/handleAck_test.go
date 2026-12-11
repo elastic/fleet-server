@@ -1266,6 +1266,33 @@ func TestAckHandleActionResultUpgrade(t *testing.T) {
 	}
 }
 
+// TestAckHandleActionResultNoRefresh checks that the action result of a non-upgrade action is written
+// without a forced refresh, so high-fanout acks do not create a segment per request.
+func TestAckHandleActionResultNoRefresh(t *testing.T) {
+	const (
+		actionID = "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+		agentID  = "ab12dcd8-bde0-4045-92dc-c4b27668d735"
+	)
+	action := model.Action{Id: "doc", ActionID: actionID, Type: "POLICY_CHANGE"}
+	noRefresh := mock.MatchedBy(func(opts []bulk.Opt) bool { return len(opts) == 0 })
+
+	cfg := &config.Server{Limits: config.ServerLimits{}}
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+
+	agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: "agent", Version: "8.0.0"}}
+	rawEvent, err := json.Marshal(map[string]any{"action_id": actionID, "agent_id": "agent"})
+	require.NoError(t, err)
+
+	bulker := ftesting.NewMockBulk()
+	bulker.On("Create", mock.Anything, dl.FleetActionsResults, actionID+":"+agentID, mock.Anything, noRefresh).Return("", nil).Once()
+
+	ack := NewAckT(cfg, bulker, c)
+	err = ack.handleActionResult(context.Background(), testlog.SetLogger(t), agent, action, AckRequest_Events_Item{rawEvent})
+	require.NoError(t, err)
+	bulker.AssertExpectations(t)
+}
+
 func TestValidateAckRequest(t *testing.T) {
 	tests := []struct {
 		name   string
