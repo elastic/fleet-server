@@ -284,18 +284,28 @@ func TestParsedPolicyCloneIsolation(t *testing.T) {
 
 	// Mutate Policy.Data.Exporters on the clone, replaying what prepareOTelExporters does:
 	// delete the lowercase authorization header and write back the canonical form.
-	cloneHeaders := clone.Policy.Data.Exporters["otlphttp/default"].(map[string]any)["headers"].(map[string]any)
+	cloneExporter := requireAs[map[string]any](t, clone.Policy.Data.Exporters["otlphttp/default"])
+	cloneHeaders := requireAs[map[string]any](t, cloneExporter["headers"])
 	delete(cloneHeaders, "authorization")
 	cloneHeaders["Authorization"] = "ApiKey mutated"
-	clone.Policy.Data.Exporters["otlphttp/default"].(map[string]any)["__clone_marker__"] = "mutated"
+	cloneExporter["__clone_marker__"] = "mutated"
 
-	origHeaders := original.Policy.Data.Exporters["otlphttp/default"].(map[string]any)["headers"].(map[string]any)
+	origExporter := requireAs[map[string]any](t, original.Policy.Data.Exporters["otlphttp/default"])
+	origHeaders := requireAs[map[string]any](t, origExporter["headers"])
 	require.Equal(t, "ApiKey original", origHeaders["authorization"],
 		"Policy.Data.Exporters: nested headers clone mutation affected original")
 	require.NotContains(t, origHeaders, "Authorization",
 		"Policy.Data.Exporters: clone added Authorization key to original headers")
-	require.NotContains(t, original.Policy.Data.Exporters["otlphttp/default"].(map[string]any), "__clone_marker__",
+	require.NotContains(t, origExporter, "__clone_marker__",
 		"Policy.Data.Exporters: top-level clone mutation affected original")
+}
+
+// requireAs asserts that v holds a T and returns it.
+func requireAs[T any](t *testing.T, v any) T {
+	t.Helper()
+	out, ok := v.(T)
+	require.Truef(t, ok, "expected %T, got %T", out, v)
+	return out
 }
 
 // TestParsedPolicyMixedSecretsReplacement tests that secrets specified in a policy
@@ -326,17 +336,22 @@ func TestParsedPolicyMixedSecretsReplacement(t *testing.T) {
 	require.Contains(t, pp.SecretKeys, "fleet.ssl.key")
 
 	// Validate that secret references were replaced
-	firstInputStreams := pp.Inputs[0]["streams"].([]any)
-	firstInputFirstStream := firstInputStreams[0].(map[string]any)
-	firstInputSecondStream := firstInputStreams[1].(map[string]any)
+	firstInputStreams := requireAs[[]any](t, pp.Inputs[0]["streams"])
+	firstInputFirstStream := requireAs[map[string]any](t, firstInputStreams[0])
+	firstInputSecondStream := requireAs[map[string]any](t, firstInputStreams[1])
 	require.Equal(t, "0Mx2UZoBTAyw4gQKSaao_value", firstInputFirstStream["auth.basic.password"])
 	require.Equal(t, "0Mx2UZoBTAyw4gQKSaao_value", firstInputSecondStream["auth.basic.password"])
 	require.Equal(t, "abcdef123_value", pp.Policy.Data.Outputs["fs-output"]["type"])
-	require.Equal(t, "w8yELZoBTAyw4gQK9KZ7_value", pp.Policy.Data.Outputs["fs-output"]["ssl"].(map[string]any)["key"])
-	require.Equal(t, "bcdefg234_value", pp.Policy.Data.Agent["download"].(map[string]any)["sourceURI"])
-	require.Equal(t, "rwXzUJoBxE9I-QCxFt9m_value", pp.Policy.Data.Agent["download"].(map[string]any)["ssl"].(map[string]any)["key"])
-	require.Equal(t, "abcdef123_value", pp.Policy.Data.Fleet["hosts"].([]any)[0])
-	require.Equal(t, "w8yELZoBTAyw4gQK9KZ7_value", pp.Policy.Data.Fleet["ssl"].(map[string]any)["key"])
+	outputSSL := requireAs[map[string]any](t, pp.Policy.Data.Outputs["fs-output"]["ssl"])
+	require.Equal(t, "w8yELZoBTAyw4gQK9KZ7_value", outputSSL["key"])
+	agentDownload := requireAs[map[string]any](t, pp.Policy.Data.Agent["download"])
+	require.Equal(t, "bcdefg234_value", agentDownload["sourceURI"])
+	agentDownloadSSL := requireAs[map[string]any](t, agentDownload["ssl"])
+	require.Equal(t, "rwXzUJoBxE9I-QCxFt9m_value", agentDownloadSSL["key"])
+	fleetHosts := requireAs[[]any](t, pp.Policy.Data.Fleet["hosts"])
+	require.Equal(t, "abcdef123_value", fleetHosts[0])
+	fleetSSL := requireAs[map[string]any](t, pp.Policy.Data.Fleet["ssl"])
+	require.Equal(t, "w8yELZoBTAyw4gQK9KZ7_value", fleetSSL["key"])
 }
 
 // TestParsedPolicyOTELSecretsReplacement tests that secrets in OTEL sections of a policy
@@ -361,22 +376,23 @@ func TestParsedPolicyOTELSecretsReplacement(t *testing.T) {
 	require.Contains(t, pp.SecretKeys, "connectors.spanmetrics.token")
 
 	// Validate that inline secret references were replaced in receivers
-	otlpMap := pp.Policy.Data.Receivers["otlp"].(map[string]any)
+	otlpMap := requireAs[map[string]any](t, pp.Policy.Data.Receivers["otlp"])
 	require.Equal(t, "receiver-auth-id_value", otlpMap["auth"])
 
 	// Validate that path-based secret references were replaced in exporters
-	otlphttpMap := pp.Policy.Data.Exporters["otlphttp/default"].(map[string]any)
-	require.Equal(t, "exporter-auth-id_value", otlphttpMap["headers"].(map[string]any)["authorization"])
+	otlphttpMap := requireAs[map[string]any](t, pp.Policy.Data.Exporters["otlphttp/default"])
+	otlphttpHeaders := requireAs[map[string]any](t, otlphttpMap["headers"])
+	require.Equal(t, "exporter-auth-id_value", otlphttpHeaders["authorization"])
 
 	// Validate that inline secret references were replaced in processors
-	batchMap := pp.Policy.Data.Processors["batch"].(map[string]any)
+	batchMap := requireAs[map[string]any](t, pp.Policy.Data.Processors["batch"])
 	require.Equal(t, "processor-key-id_value", batchMap["api_key"])
 
 	// Validate that path-based secret references were replaced in extensions
-	basicauthMap := pp.Policy.Data.Extensions["basicauth"].(map[string]any)
+	basicauthMap := requireAs[map[string]any](t, pp.Policy.Data.Extensions["basicauth"])
 	require.Equal(t, "extension-password-id_value", basicauthMap["password"])
 
 	// Validate that inline secret references were replaced in connectors
-	spanmetricsMap := pp.Policy.Data.Connectors["spanmetrics"].(map[string]any)
+	spanmetricsMap := requireAs[map[string]any](t, pp.Policy.Data.Connectors["spanmetrics"])
 	require.Equal(t, "connector-token-id_value", spanmetricsMap["token"])
 }
