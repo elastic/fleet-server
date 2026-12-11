@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	FieldAgents     = "agents"
-	FieldExpiration = "expiration"
-	FieldSize       = "size"
+	FieldAgents      = "agents"
+	FieldExpiration  = "expiration"
+	FieldSize        = "size"
+	FieldTraceparent = "traceparent"
 
 	maxAgentActionsFetchSize = 100
 )
@@ -48,7 +49,9 @@ func prepareFindAction() *dsl.Tmpl {
 	root := dsl.NewRoot()
 	filter := root.Query().Bool().Filter()
 	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
-	root.Source().Excludes(FieldAgents)
+	root.Size(1)
+	// Return only the fields that callers use.
+	root.Source().Includes(FieldActionID, FiledType, FieldNamespaces, FieldTraceparent)
 	tmpl.MustResolve(root)
 	return tmpl
 }
@@ -102,8 +105,10 @@ func createBaseActionsQuery() (tmpl *dsl.Tmpl, root, filter *dsl.Node) {
 	return //nolint:nakedret // simple function
 }
 
-func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option) ([]model.Action, error) {
+// FindAction returns an action by id with only its metadata fields.
+func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option) (model.Action, error) {
 	o := newOption(FleetActions, opts...)
+<<<<<<< HEAD
 	return findActions(ctx, bulker, QueryAction, o.indexName, map[string]interface{}{
 		FieldActionID: id,
 	}, nil)
@@ -112,13 +117,60 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
 	const index = FleetActions
 	params := map[string]interface{}{
+=======
+	query, err := QueryAction.RenderOne(FieldActionID, id)
+	if err != nil {
+		return model.Action{}, err
+	}
+	res, err := findActionsHits(ctx, bulker, o.indexName, query, nil)
+	if err != nil {
+		return model.Action{}, err
+	}
+	if res == nil || len(res.Hits) == 0 {
+		return model.Action{}, ErrNotFound
+	}
+	// QueryAction includes only metadata fields so action holds only those fields.
+	var action model.Action
+	if err := res.Hits[0].Unmarshal(&action); err != nil {
+		return model.Action{}, err
+	}
+	return action, nil
+}
+
+// FindActionForAgent finds the action with the given action ID that is addressed to the agent. An
+// action ID can be shared by several action documents, e.g. the batches of a bulk upgrade, each
+// listing different agents.
+func FindActionForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID string, opts ...Option) ([]model.Action, error) {
+	o := newOption(FleetActions, opts...)
+	query, err := QueryActionForAgent.Render(map[string]any{
+		FieldActionID: id,
+		FieldAgents:   []string{agentID},
+	})
+	if err != nil {
+		return nil, err
+	}
+	res, err := findActionsHits(ctx, bulker, o.indexName, query, nil)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	actions, err := hitsToActions(res.Hits)
+	return actions, err
+}
+
+func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
+	const index = FleetActions
+	query, err := QueryAgentActions.Render(map[string]any{
+>>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 		FieldSeqNo:      minSeqNo.Value(),
 		FieldMaxSeqNo:   maxSeqNo.Value(),
 		FieldExpiration: time.Now().UTC().Format(time.RFC3339),
 		FieldAgents:     []string{agentID},
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	res, err := findActionsHits(ctx, bulker, QueryAgentActions, index, params, maxSeqNo)
+	res, err := findActionsHits(ctx, bulker, index, query, maxSeqNo)
 	if err != nil || res == nil {
 		return nil, err
 	}
@@ -166,27 +218,35 @@ func DeleteExpiredForIndex(ctx context.Context, index string, bulker bulk.Bulk, 
 }
 
 func FindExpiredActionsHitsForIndex(ctx context.Context, index string, bulker bulk.Bulk, expiredBefore time.Time, size int) ([]es.HitT, error) {
+<<<<<<< HEAD
 	params := map[string]interface{}{
+=======
+	query, err := QueryFindExpiredActions.Render(map[string]any{
+>>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 		FieldExpiration: expiredBefore.UTC().Format(time.RFC3339),
 		FieldSize:       size,
-	}
-
-	res, err := findActionsHits(ctx, bulker, QueryFindExpiredActions, index, params, nil)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if res != nil {
-		return res.Hits, nil
+
+	res, err := findActionsHits(ctx, bulker, index, query, nil)
+	if err != nil || res == nil {
+		return nil, err
 	}
-	return nil, nil
+	return res.Hits, nil
 }
 
+<<<<<<< HEAD
 func findActionsHits(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, index string, params map[string]interface{}, seqNos []int64) (*es.HitsT, error) {
+=======
+func findActionsHits(ctx context.Context, bulker bulk.Bulk, index string, query []byte, seqNos []int64) (*es.HitsT, error) {
+>>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 	var ops []bulk.Opt
 	if len(seqNos) > 0 {
 		ops = append(ops, bulk.WithWaitForCheckpoints(seqNos))
 	}
-	res, err := Search(ctx, bulker, tmpl, index, params, ops...)
+	res, err := bulker.Search(ctx, index, query, ops...)
 	if err != nil {
 		if errors.Is(err, es.ErrIndexNotFound) {
 			zerolog.Ctx(ctx).Debug().Str("index", index).Msg(es.ErrIndexNotFound.Error())
@@ -194,6 +254,7 @@ func findActionsHits(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, inde
 		}
 		return nil, err
 	}
+<<<<<<< HEAD
 	return res, nil
 }
 
@@ -201,9 +262,12 @@ func findActions(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, index st
 	res, err := findActionsHits(ctx, bulker, tmpl, index, params, seqNos)
 	if err != nil || res == nil {
 		return nil, err
+=======
+	if res == nil {
+		return nil, nil
+>>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 	}
-
-	return hitsToActions(res.Hits)
+	return &res.HitsT, nil
 }
 
 func hitsToActions(hits []es.HitT) ([]model.Action, error) {
