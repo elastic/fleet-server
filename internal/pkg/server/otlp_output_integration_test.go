@@ -217,4 +217,20 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 		}
 		return nil
 	}, ftesting.RetrySleep(time.Second))
+
+	// The processed retirement record must be removed from the default output.
+	ftesting.Retry(t, ctx, func(ctx context.Context) error {
+		got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+		if err != nil {
+			return err
+		}
+		defaultOut, ok := got.Outputs[tDefault]
+		if !ok {
+			return fmt.Errorf("default output not found on agent doc")
+		}
+		if n := len(defaultOut.ToRetireAPIKeyIds); n != 0 {
+			return fmt.Errorf("expected no retirement records after ack, got %d", n)
+		}
+		return nil
+	}, ftesting.RetrySleep(time.Second))
 }

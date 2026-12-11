@@ -135,6 +135,9 @@ func (c *ExtendedAPI) Delete(ctx context.Context, secretID string) error {
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%q: %w", secretID, ErrSecretNotFound)
+	}
 	if res.StatusCode >= 400 {
 		body, _ := io.ReadAll(res.Body)
 		return fmt.Errorf("unexpected status %d from fleet secret delete: %s", res.StatusCode, body)
