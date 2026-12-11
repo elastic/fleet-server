@@ -34,6 +34,9 @@ import (
 const (
 	TypeUnenroll = "UNENROLL"
 	TypeUpgrade  = "UPGRADE"
+
+	ackResponseAction   = "acks"
+	upgradeStatusFailed = "failed"
 )
 
 var (
@@ -50,7 +53,7 @@ func (e *HTTPError) Error() string {
 
 func NewAckResponse(size int) AckResponse {
 	return AckResponse{
-		Action: "acks",
+		Action: ackResponseAction,
 		Errors: false,
 		Items:  make([]AckResponseItem, size),
 	}
@@ -605,7 +608,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 			zlog.Info().Msg("marking agent upgrade as failed, agent logs contain failure message")
 			doc = bulk.UpdateFields{
 				dl.FieldUpgradeStartedAt: nil,
-				dl.FieldUpgradeStatus:    "failed",
+				dl.FieldUpgradeStatus:    upgradeStatusFailed,
 			}
 		} else if event.Payload.Retry {
 			zlog.Info().Int("retry_attempt", event.Payload.RetryAttempt).Msg("marking agent upgrade as retrying")
@@ -614,7 +617,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 			zlog.Info().Int("retry_attempt", event.Payload.RetryAttempt).Msg("marking agent upgrade as failed, agent logs contain failure message")
 			doc = bulk.UpdateFields{
 				dl.FieldUpgradeStartedAt: nil,
-				dl.FieldUpgradeStatus:    "failed",
+				dl.FieldUpgradeStatus:    upgradeStatusFailed,
 			}
 		}
 	} else {

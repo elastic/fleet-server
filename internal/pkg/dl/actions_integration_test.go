@@ -7,11 +7,8 @@
 package dl
 
 import (
-<<<<<<< HEAD
 	"context"
-=======
 	"encoding/json"
->>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 	"testing"
 	"time"
 
@@ -44,11 +41,7 @@ func TestSearchActionsQuery(t *testing.T) {
 
 	t.Run("all agents actions", func(t *testing.T) {
 
-<<<<<<< HEAD
-		foundActions, err := findActions(ctx, bulker, QueryAllAgentActions, index, map[string]interface{}{
-=======
-		query, err := QueryAllAgentActions.Render(map[string]any{
->>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
+		query, err := QueryAllAgentActions.Render(map[string]interface{}{
 			FieldSeqNo:      minSeqNo,
 			FieldMaxSeqNo:   maxSeqNo,
 			FieldExpiration: now,
@@ -81,7 +74,7 @@ func TestFindActionIntegration(t *testing.T) {
 
 	err := ftesting.StoreActions(ctx, bulker, index, []model.Action{
 		{
-			Id:          "doc-1",
+			ESDocument:  model.ESDocument{Id: "doc-1"},
 			ActionID:    "action-1",
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
@@ -91,7 +84,7 @@ func TestFindActionIntegration(t *testing.T) {
 			Signed:      signed,
 		},
 		{
-			Id:          "doc-split-1",
+			ESDocument:  model.ESDocument{Id: "doc-split-1"},
 			ActionID:    "split-action",
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
@@ -101,7 +94,7 @@ func TestFindActionIntegration(t *testing.T) {
 			Signed:      signed,
 		},
 		{
-			Id:          "doc-split-2",
+			ESDocument:  model.ESDocument{Id: "doc-split-2"},
 			ActionID:    "split-action",
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
@@ -118,7 +111,7 @@ func TestFindActionIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		want := model.Action{
-			Id:          "doc-1",
+			ESDocument:  model.ESDocument{Id: "doc-1"},
 			ActionID:    "action-1",
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
@@ -141,7 +134,7 @@ func TestFindActionIntegration(t *testing.T) {
 		assert.Contains(t, []string{"doc-split-1", "doc-split-2"}, action.Id)
 
 		want := model.Action{
-			Id:          action.Id,
+			ESDocument:  model.ESDocument{Id: action.Id},
 			ActionID:    "split-action",
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
