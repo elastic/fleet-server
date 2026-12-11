@@ -15,12 +15,8 @@ import (
 	"testing/synctest"
 
 	"github.com/elastic/elastic-transport-go/v8/elastictransport"
-<<<<<<< HEAD
 	"github.com/elastic/go-elasticsearch/v8"
-=======
-	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/stretchr/testify/assert"
->>>>>>> 588c66d (Update monitor checkpoint before sending hits (#8394))
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
