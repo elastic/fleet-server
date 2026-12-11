@@ -47,7 +47,7 @@ func (b *fakeActionSearchBulk) Search(_ context.Context, _ string, query []byte,
 	if err, ok := b.errs[actionID]; ok {
 		return nil, err
 	}
-	res := &es.ResultT{HitsT: es.HitsT{Hits: b.hits[actionID]}}
+	res := &es.ResultT{Hits: b.hits[actionID]}
 	return res, nil
 }
 
