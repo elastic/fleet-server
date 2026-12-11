@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/elastic/elastic-transport-go/v8/elastictransport"
 	"github.com/elastic/go-elasticsearch/v9"
@@ -191,6 +192,81 @@ func TestSimpleMonitor_CheckpointNotAdvancedOnSearchIndexNotFound(t *testing.T) 
 			assert.Equal(t, sqn.SeqNo{0}, mon.GetCheckpoint())
 		})
 	}
+}
+
+// TestSimpleMonitor_RetriesFailedSearchAfterRetryDelay keeps the context alive across a
+// failed fleet search. The monitor must wait retryDelay before the next request (the
+// checkpoint was not advanced, so WaitAdvance would otherwise return immediately), and a
+// successful retry must fetch the pending document and advance the checkpoint.
+func TestSimpleMonitor_RetriesFailedSearchAfterRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = testlog.SetLogger(t).WithContext(ctx)
+
+		const searchBody = `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_index":"test-index","_id":"doc1","_seq_no":1,"_source":{}}]}}`
+
+		start := time.Now()
+		var requestTimes []time.Duration
+		var searchCalls, waitCalls int
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requestTimes = append(requestTimes, time.Since(start))
+			h := make(http.Header)
+			h.Set("X-Elastic-Product", "Elasticsearch")
+
+			resp := func(status int, body string) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     h,
+				}, nil
+			}
+
+			switch {
+			case strings.Contains(req.URL.Path, "_fleet_search"):
+				searchCalls++
+				if searchCalls == 1 {
+					return resp(http.StatusNotFound, indexNotFoundBody)
+				}
+				return resp(http.StatusOK, searchBody)
+			case waitCalls == 0:
+				// Init checkpoint.
+				waitCalls++
+				return resp(http.StatusOK, checkpointBody)
+			case waitCalls <= 2:
+				// Wait-advance returns checkpoint 1 for the first fetch and its retry.
+				waitCalls++
+				return resp(http.StatusOK, `{"global_checkpoints":[1]}`)
+			default:
+				// Hold the monitor in its retry sleep until the test cancels ctx.
+				return resp(http.StatusConflict, shardRestoringBody)
+			}
+		})
+
+		esCli := newESClient(t, transport)
+		mon, err := NewSimple("test-index", esCli, esCli, WithReadyChan(make(chan error, 1)))
+		require.NoError(t, err)
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- mon.Run(ctx)
+		}()
+
+		hits := <-mon.Output()
+		cancel()
+		require.NoError(t, <-errCh)
+
+		// Requests: init, wait-advance, failed search, wait-advance, successful search, wait-advance.
+		require.GreaterOrEqual(t, len(requestTimes), 4, "expected a retry after the failed search")
+		firstSearchAt := requestTimes[2]
+		assert.GreaterOrEqual(t, requestTimes[3]-firstSearchAt, retryDelay,
+			"no request may follow the failed search before retryDelay")
+		assert.Equal(t, 2, searchCalls, "expected exactly one retry of the failed search")
+
+		require.Len(t, hits, 1)
+		assert.Equal(t, "doc1", hits[0].ID)
+		assert.Equal(t, sqn.SeqNo{1}, mon.GetCheckpoint())
+	})
 }
 
 func TestSimpleMonitor_NotifyGivesHitsWithCheckpoint(t *testing.T) {
