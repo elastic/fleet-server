@@ -20,16 +20,15 @@ fi
 
 add_bin_path
 
+# FIPS artifacts are only produced for linux.
 if [[ ${FIPS:-false} == "true" ]]; then
-    with_msft_go
     if [[ ${PLATFORM_TYPE} == "arm" || ${PLATFORM_TYPE} == "aarch64" ]]; then
         export PLATFORMS="linux/arm64"
     else
         export PLATFORMS="linux/amd64"
     fi
-else
-    with_go
 fi
+with_go
 with_mage
 
 case "${TYPE}" in
