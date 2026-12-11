@@ -210,6 +210,9 @@ type Agent struct {
 	// Deprecated. Use Outputs instead. The policy output permissions hash
 	PolicyOutputPermissionsHash string `json:"policy_output_permissions_hash,omitempty"`
 
+	// Set by Fleet Server when an agent returns to normal operation via a REENROLL acknowledgement, forcing the next check-in to re-send the current policy regardless of the agent's reported revision or output keys (an agent with only Logstash/Kafka outputs has no Elasticsearch output key to trigger the resend otherwise). Cleared once the agent acknowledges the re-sent policy.
+	PolicyResend bool `json:"policy_resend,omitempty"`
+
 	// The current policy revision_idx for the Elastic Agent
 	PolicyRevisionIdx int64 `json:"policy_revision_idx,omitempty"`
 
@@ -248,6 +251,9 @@ type Agent struct {
 
 	// Date/time set by Fleet Server (server time) when the agent entered the pending-uninstall state (uninstall_pending flipped to true). Cleared when uninstall_pending is cleared (on the UNINSTALL acknowledgement or on re-enrollment).
 	UninstallPendingSince string `json:"uninstall_pending_since,omitempty"`
+
+	// created_at of the last UNENROLL or REENROLL action applied to the agent. Monotonically increasing: Fleet Server ignores an UNENROLL or REENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. It also identifies the forced policy resend, so only an acknowledgement of that resend clears policy_resend.
+	UninstallTransitionAt string `json:"uninstall_transition_at,omitempty"`
 
 	// Date/time the Elastic Agent completed a remote UNINSTALL, set by Fleet Server (using server time) when the UNINSTALL action is acknowledged. Distinguishes an uninstalled agent from a plain unenrolled one.
 	UninstalledAt string `json:"uninstalled_at,omitempty"`

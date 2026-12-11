@@ -210,6 +210,11 @@ func TestConvertActionData(t *testing.T) {
 		expect: Action_Data{},
 		hasErr: false,
 	}, {
+		name:   "reenroll action (no data)",
+		aType:  REENROLL,
+		expect: Action_Data{},
+		hasErr: false,
+	}, {
 		name:   "restart action",
 		aType:  RESTART,
 		expect: Action_Data{},
@@ -376,6 +381,9 @@ func TestFilterActions(t *testing.T) {
 		}, {
 			ActionID: "3456",
 			Type:     "UNINSTALL",
+		}, {
+			ActionID: "7890",
+			Type:     "REENROLL",
 		}},
 		resp: []model.Action{{
 			ActionID: "1234",
@@ -389,6 +397,9 @@ func TestFilterActions(t *testing.T) {
 		}, {
 			ActionID: "3456",
 			Type:     "UNINSTALL",
+		}, {
+			ActionID: "7890",
+			Type:     "REENROLL",
 		}},
 	}, {
 		name: "filter POLICY_CHANGE action",
@@ -2729,6 +2740,70 @@ func TestProcessPolicyAgentTags(t *testing.T) {
 				return
 			}
 			assert.Equal(t, tc.wantTags, tags)
+		})
+	}
+}
+
+// TestProcessPolicyResendEpisode verifies that a forced REENROLL resend carries the
+// episode in its action ID, so only an acknowledgement of that resend can clear
+// policy_resend, while a normal policy change keeps the plain revision ID.
+func TestProcessPolicyResendEpisode(t *testing.T) {
+	logger := testlog.SetLogger(t)
+	const transitionAt = "2026-12-09T10:00:00Z"
+
+	tests := []struct {
+		name         string
+		policyResend bool
+		transitionAt string
+		wantID       string
+	}{
+		{name: "forced resend carries the episode", policyResend: true, transitionAt: transitionAt, wantID: fmt.Sprintf("policy:policy1:1:%d", episodeNanos(transitionAt))},
+		{name: "normal policy change keeps the plain ID", policyResend: false, transitionAt: transitionAt, wantID: "policy:policy1:1"},
+		{name: "forced resend without a token keeps the plain ID", policyResend: true, wantID: "policy:policy1:1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := model.PolicyData{
+				Outputs: map[string]map[string]any{
+					"default": {"type": "elasticsearch", "hosts": []any{"https://local.es.example:443"}},
+				},
+				OutputPermissions: json.RawMessage(`{"default": {"_fallback": {"cluster": ["monitor"]}}}`),
+			}
+
+			bulker := ftesting.NewMockBulk()
+			pp, err := policy.NewParsedPolicy(t.Context(), bulker, model.Policy{
+				PolicyID:    "policy1",
+				RevisionIdx: 1,
+				Data:        &d,
+			})
+			require.NoError(t, err)
+			defaultOut := pp.Outputs["default"]
+			require.NotNil(t, defaultOut.Role)
+
+			apiKey := bulk.APIKey{ID: "default-id", Key: "default-key"}
+			agent := &model.Agent{
+				Id:                    "agent1",
+				PolicyResend:          tc.policyResend,
+				UninstallTransitionAt: tc.transitionAt,
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						APIKey:          apiKey.Agent(),
+						APIKeyID:        apiKey.ID,
+						PermissionsHash: defaultOut.Role.Sha2,
+						Type:            policy.OutputTypeElasticsearch,
+					},
+				},
+			}
+
+			action, _, err := processPolicy(t.Context(), logger, bulker, agent, pp.Clone(), true, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantID, action.Id)
+
+			// The episode suffix must not change revision parsing.
+			rev, ok := policy.RevisionFromString(action.Id)
+			require.True(t, ok)
+			assert.Equal(t, "policy1", rev.PolicyID)
+			assert.Equal(t, int64(1), rev.RevisionIdx)
 		})
 	}
 }

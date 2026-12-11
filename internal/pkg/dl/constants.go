@@ -44,6 +44,7 @@ const (
 	FieldPolicyOutputPermissionsHash   = "permissions_hash"
 	FieldPolicyOutputToRetireAPIKeyIDs = "to_retire_api_key_ids" //nolint:gosec // false positive
 	FieldPolicyRevisionIdx             = "policy_revision_idx"
+	FieldPolicyResend                  = "policy_resend"
 	FieldRevisionIdx                   = "revision_idx"
 	FieldUnenrolledReason              = "unenrolled_reason"
 	FiledType                          = "type"
@@ -61,6 +62,7 @@ const (
 	FieldUnenrolledAt          = "unenrolled_at"
 	FieldUninstallPending      = "uninstall_pending"
 	FieldUninstallPendingSince = "uninstall_pending_since"
+	FieldUninstallTransitionAt = "uninstall_transition_at"
 	FieldUpgradedAt            = "upgraded_at"
 	FieldUpgradeStartedAt      = "upgrade_started_at"
 	FieldUpgradeDetails        = "upgrade_details"
