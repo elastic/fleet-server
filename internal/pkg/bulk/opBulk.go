@@ -177,6 +177,10 @@ func (b *Bulker) flushBulk(ctx context.Context, queue queueT) error {
 
 	var buf bytes.Buffer
 	buf.Grow(bufSz)
+<<<<<<< HEAD
+=======
+	defer b.putFlushBuf(buf)
+>>>>>>> 28cbcf3 (Cap pooled bulk buffer sizes to reduce memory retention (#8396))
 
 	queueCnt := 0
 	links := []apm.SpanLink{}
