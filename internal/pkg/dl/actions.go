@@ -127,29 +127,6 @@ func FindAction(ctx context.Context, bulker bulk.Bulk, id string, opts ...Option
 	return action, nil
 }
 
-<<<<<<< HEAD
-=======
-// FindActionForAgent finds the action with the given action ID that is addressed to the agent. An
-// action ID can be shared by several action documents, e.g. the batches of a bulk upgrade, each
-// listing different agents.
-func FindActionForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID string, opts ...Option) ([]model.Action, error) {
-	o := newOption(FleetActions, opts...)
-	query, err := QueryActionForAgent.Render(map[string]any{
-		FieldActionID: id,
-		FieldAgents:   []string{agentID},
-	})
-	if err != nil {
-		return nil, err
-	}
-	res, err := findActionsHits(ctx, bulker, o.indexName, query, nil)
-	if err != nil || res == nil {
-		return nil, err
-	}
-	actions, err := hitsToActions(res.Hits)
-	return actions, err
-}
-
->>>>>>> 287c31c (Limit FindAction query to one hit and metadata fields (#8397))
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {
 	const index = FleetActions
 	query, err := QueryAgentActions.Render(map[string]any{
@@ -180,8 +157,8 @@ func DeleteExpiredForIndex(ctx context.Context, index string, bulker bulk.Bulk, 
 		return 0, err
 	}
 
-	res, err := bulker.Client().API.DeleteByQuery([]string{index}, bytes.NewReader(query),
-		bulker.Client().API.DeleteByQuery.WithContext(ctx))
+	res, err := bulker.Client().DeleteByQuery([]string{index}, bytes.NewReader(query),
+		bulker.Client().DeleteByQuery.WithContext(ctx))
 
 	if err != nil {
 		return 0, err
