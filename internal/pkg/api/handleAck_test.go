@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // test cases have some duplication
 package api
 
 import (
