@@ -360,7 +360,17 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// Agents that don't advertise support (older agents) keep the
 					// legacy behavior: their credentials are invalidated immediately
 					// on unenroll.
-					if agentSupportsUninstall(log, agent) {
+					//
+					// A stale UNENROLL (not newer than the episode token) is ignored
+					// before either path is chosen: after a REVERT_UNENROLL the agent
+					// may stop advertising "uninstallable", and a delayed ack retry
+					// must not take the legacy path and revoke its credentials.
+					if !supersedes(action.Timestamp, agent.UninstallTransitionAt) {
+						log.Info().
+							Str("unenroll_created_at", action.Timestamp).
+							Str("uninstall_transition_at", agent.UninstallTransitionAt).
+							Msg("ack unenroll: action does not supersede the last transition, ignoring stale replay")
+					} else if agentSupportsUninstall(log, agent) {
 						unenrolls.add(n, action.Timestamp)
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
@@ -370,7 +380,10 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					// uninstall: clear the pending-uninstall state so the agent
 					// resumes normal operation, and set the policy_resend marker so
 					// the next check-in re-sends the policy (see handleRevertUnenroll).
-					reverts.add(n, action.Timestamp)
+					// A stale one (not newer than the episode token) is ignored.
+					if supersedes(action.Timestamp, agent.UninstallTransitionAt) {
+						reverts.add(n, action.Timestamp)
+					}
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -408,11 +421,12 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// states; the agent's final state is the one requested by the newest action.
 	//
 	// Only transitions that supersede the persisted episode token
-	// (uninstall_transition_at) are eligible, so a stale or replayed ack can
-	// neither win the selection nor count as a completed unenroll-then-revert
-	// pair. Among the eligible transitions the newer action (by created_at, with
-	// request order as a tiebreak for equal/missing timestamps) wins. The newest
-	// action of each type by created_at is passed to the handler.
+	// (uninstall_transition_at) are collected, so a stale or replayed ack can
+	// neither win the selection, count as a completed unenroll-then-revert pair,
+	// nor be failed along with a newer transition. Among the eligible transitions
+	// the newer action (by created_at, with request order as a tiebreak for
+	// equal/missing timestamps) wins. The newest action of each type by
+	// created_at is passed to the handler.
 	//
 	// Skip both when the same batch also contained a terminal transition
 	// (MIGRATE/UNINSTALL): that takes precedence and already invalidated and
