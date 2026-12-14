@@ -18,6 +18,7 @@ import (
 
 	"github.com/gofrs/uuid/v5"
 	"github.com/hashicorp/go-cleanhttp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/api"
@@ -53,6 +54,9 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	AgentAck(t, ctx, srv, initialActionID, resp.Item.Id, resp.Item.AccessApiKey)
 	initialKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
 	require.NotEmpty(t, initialKeyID, "expected the initial policy to mint a default output key")
+	agent, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
+	require.NoError(t, err)
+	policyID, rev := agent.PolicyID, agent.PolicyRevisionIdx
 
 	// Give the UNENROLL and REVERT_UNENROLL actions distinct, increasing
 	// created_at timestamps so the episode-token (uninstall_transition_at)
@@ -110,9 +114,13 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	require.NotEmpty(t, resentKeyID, "expected the re-sent policy to carry a default output key")
 	require.NotEqual(t, initialKeyID, resentKeyID, "expected the output key revoked on unenroll to be regenerated, not reused")
 
-	t.Log("Ack the policy; Fleet Server records the policy revision")
+	t.Log("Ack the policy; Fleet Server ignores it until the agent reports the policy")
 	AgentAck(t, ctx, srv, policyActionID, resp.Item.Id, resp.Item.AccessApiKey)
-	AssertAgentPolicyRevisionRecorded(t, ctx, srv, resp.Item.Id)
+	AssertAgentUnenrollReverted(t, ctx, srv, resp.Item.Id)
+
+	t.Log("Checkin reporting the re-sent policy; Fleet Server records the policy revision")
+	revertCheckinLongPoll(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, revertAckToken, policyID, rev)
+	AssertAgentPolicyRevisionRecorded(t, ctx, srv, resp.Item.Id, rev)
 }
 
 // logstashOnlyPolicyData is a policy whose only output is Logstash, so the agent
@@ -137,7 +145,8 @@ var logstashOnlyPolicyData = model.PolicyData{
 // resend. Like the agent, the check-ins report the policy before the unenroll
 // and after the agent stores the re-sent policy, and report none in between.
 // The resend repeats until the agent reports the policy, without any
-// acknowledgement of it.
+// acknowledgement of it, and a delayed retry of the policy ack from before the
+// unenroll does not stop it.
 func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -199,6 +208,10 @@ func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	AgentAck(t, ctx, srv, action.Id, agentID, key)
 	AssertAgentUnenrollReverted(t, ctx, srv, agentID)
 
+	t.Log("Retry the policy ack from before the unenroll; it does not restore the revision")
+	AgentAck(t, ctx, srv, initialActionID, agentID, key)
+	AssertAgentUnenrollReverted(t, ctx, srv, agentID)
+
 	t.Log("Checkin reporting no policy; the revision reset forces the resend")
 	first, _ := revertCheckin(t, ctx, srv, agentID, key, ackToken, "", 0)
 	require.Equal(t, api.POLICYCHANGE, first.Type, "expected the policy to be re-sent")
@@ -208,8 +221,9 @@ func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	require.Equal(t, api.POLICYCHANGE, second.Type, "expected the policy to be re-sent until the agent reports it")
 	require.Equal(t, first.Id, second.Id)
 
-	t.Log("Checkin reporting the re-sent policy without acknowledging it; no policy is sent")
+	t.Log("Checkin reporting the re-sent policy without acknowledging it; no policy is sent and the revision is recorded")
 	revertCheckinLongPoll(t, ctx, srv, agentID, key, ackToken, policyID, rev)
+	AssertAgentPolicyRevisionRecorded(t, ctx, srv, agentID, rev)
 }
 
 // revertCheckinBody is a check-in body with the ack_token from the previous
@@ -323,12 +337,15 @@ func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *ts
 		"expected uninstall_transition_at to record the acknowledged action's created_at")
 }
 
-// AssertAgentPolicyRevisionRecorded asserts the agent document records a policy
-// revision again after the re-sent policy was acknowledged.
-func AssertAgentPolicyRevisionRecorded(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
+// AssertAgentPolicyRevisionRecorded asserts the agent document records the
+// policy revision the agent reported at check-in. Check-in writes are
+// buffered, so it waits for the write to land.
+func AssertAgentPolicyRevisionRecorded(t *testing.T, ctx context.Context, srv *tserver, agentID string, rev int64) {
 	t.Helper()
 
-	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
-	require.NoError(t, err)
-	require.NotZero(t, agent.PolicyRevisionIdx, "expected the acknowledged policy revision to be recorded")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
+		require.NoError(c, err)
+		assert.Equal(c, rev, agent.PolicyRevisionIdx, "expected the reported policy revision to be recorded")
+	}, 30*time.Second, 500*time.Millisecond)
 }

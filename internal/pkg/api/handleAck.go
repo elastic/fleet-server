@@ -533,6 +533,17 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, actionIds ...string) error {
 	span, ctx := apm.StartSpan(ctx, "ackPolicyChanges", "process")
 	defer span.End()
+
+	// After a REVERT_UNENROLL reset the revision (see handleRevertUnenroll), a
+	// policy ack is either a delayed retry from before the unenroll or the ack of
+	// the re-sent policy. Applying a delayed retry would restore the revision and
+	// stop the resend before the agent got the policy, so both are ignored: the
+	// check-in records the revision once the agent reports it.
+	if agent.UninstallTransitionAt != "" && agent.PolicyRevisionIdx == policy.RevisionForce {
+		zlog.Info().Strs("actionIds", actionIds).Msg("ack policy: ignoring policy ack until the agent reports the policy re-sent after a revert unenroll")
+		return nil
+	}
+
 	// If more than one, pick the winner;
 	// 0) Correct policy id
 	// 1) Highest revision number
@@ -1045,7 +1056,9 @@ func supersedes(createdAt, token string) bool {
 // check-in until it stores a POLICY_CHANGE, so each check-in subscribes from
 // the reset revision and receives the policy, also after a lost response.
 // Once the agent stores the policy it reports its revision, which the check-in
-// records, and the resend stops. Credentials are not touched here: Fleet
+// records, and the resend stops. Until then policy acks are ignored (see
+// handlePolicyChange), so a delayed retry of a policy ack from before the
+// unenroll cannot restore the revision. Credentials are not touched here: Fleet
 // Server keeps the access key throughout the pending-uninstall state, and
 // handleUninstallPending never leaves a revoked output key referenced.
 //

@@ -2058,3 +2058,38 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 		bulker.AssertExpectations(t)
 	})
 }
+
+func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
+	const policyID = "policy1"
+	tests := []struct {
+		name       string
+		token      string
+		rev        int64
+		wantUpdate bool
+	}{
+		// The revision reset by a REVERT_UNENROLL must not be restored by an ack
+		// before the agent reports the re-sent policy at check-in.
+		{name: "ignored after a revert reset the revision", token: "2026-12-09T11:00:00Z", rev: 0, wantUpdate: false},
+		{name: "applied for an agent that never unenrolled", token: "", rev: 0, wantUpdate: true},
+		{name: "applied once the agent reported a revision", token: "2026-12-09T11:00:00Z", rev: 1, wantUpdate: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			if tc.wantUpdate {
+				bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
+			}
+			ack := &AckT{bulk: bulker}
+			agent := &model.Agent{
+				Id:                    "agent-id",
+				PolicyID:              policyID,
+				PolicyRevisionIdx:     tc.rev,
+				UninstallTransitionAt: tc.token,
+			}
+
+			err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), agent, "policy:"+policyID+":2")
+			require.NoError(t, err)
+			bulker.AssertExpectations(t)
+		})
+	}
+}
