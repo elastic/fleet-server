@@ -16,7 +16,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -43,15 +42,8 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 	b.ReportAllocs()
 
 	for n := 0; n < b.N; n++ {
-		makeUpdatePolicyBody(policyID, newRev, false, "")
+		makeUpdatePolicyBody(policyID, newRev)
 	}
-}
-
-// episodeNanos returns the forced-resend episode identifier for an RFC3339
-// timestamp (the UnixNano of uninstall_transition_at), matching resendEpisode.
-func episodeNanos(ts string) int64 {
-	p, _ := time.Parse(time.RFC3339, ts)
-	return p.UnixNano()
 }
 
 func TestRevertUnenrollWinsBatch(t *testing.T) {
@@ -92,81 +84,18 @@ func TestRevertUnenrollWinsBatch(t *testing.T) {
 	}
 }
 
-func TestResendEpisode(t *testing.T) {
-	assert.Zero(t, resendEpisode(&model.Agent{}), "no token")
-	assert.Zero(t, resendEpisode(&model.Agent{UninstallTransitionAt: "not-a-time"}), "unparseable token")
-	assert.Equal(t, episodeNanos("2026-12-09T10:00:00Z"), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00Z"}))
-	// Kibana-created actions carry fractional seconds; they must parse too.
-	assert.Equal(t, episodeNanos("2026-12-09T10:00:00.123Z"), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00.123Z"}))
-	assert.NotEqual(t, resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00Z"}), resendEpisode(&model.Agent{UninstallTransitionAt: "2026-12-09T10:00:00.123Z"}))
-}
-
-func TestAckEpisode(t *testing.T) {
-	tests := map[string]int64{
-		"policy:p1:1":       0,
-		"policy:p1:1:12345": 12345,
-		"policy:p1:1:abc":   0,
-		"policy:p1:1:2:3":   0,
-	}
-	for actionID, want := range tests {
-		assert.Equal(t, want, ackEpisode(actionID), actionID)
-	}
-}
-
 func TestMakeUpdatePolicyBody(t *testing.T) {
 	const policyID = "ed110be4-c2a0-42b8-adc0-94c2f0569207"
 	const newRev = 2
 
-	t.Run("valid JSON without clearing policy_resend", func(t *testing.T) {
-		data := makeUpdatePolicyBody(policyID, newRev, false, "")
+	data := makeUpdatePolicyBody(policyID, newRev)
 
-		var i any
-		if err := json.Unmarshal(data, &i); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "policy_resend") {
-			t.Fatalf("did not expect policy_resend in body: %s", data)
-		}
-	})
+	var i any
+	err := json.Unmarshal(data, &i)
 
-	t.Run("clears policy_resend unconditionally without an episode token", func(t *testing.T) {
-		data := makeUpdatePolicyBody(policyID, newRev, true, "")
-
-		var i any
-		if err := json.Unmarshal(data, &i); err != nil {
-			t.Fatal(err)
-		}
-		s := string(data)
-		if !strings.Contains(s, "policy_resend = false") {
-			t.Fatalf("expected the script to clear policy_resend: %s", data)
-		}
-		if strings.Contains(s, "transitionAt") {
-			t.Fatalf("did not expect an episode guard without a token: %s", data)
-		}
-	})
-
-	t.Run("guards the policy_resend clear with the episode token", func(t *testing.T) {
-		const transitionAt = "2026-12-09T10:00:00Z"
-		data := makeUpdatePolicyBody(policyID, newRev, true, transitionAt)
-
-		var i any
-		if err := json.Unmarshal(data, &i); err != nil {
-			t.Fatal(err)
-		}
-		s := string(data)
-		// The clear is conditional on the stored episode token still matching, so
-		// an ack validated against an older episode cannot clear a newer episode's
-		// marker.
-		if !strings.Contains(s, "uninstall_transition_at == params.transitionAt") {
-			t.Fatalf("expected the clear to be guarded by the episode token: %s", data)
-		}
-		if !strings.Contains(s, "policy_resend = false") {
-			t.Fatalf("expected the script to clear policy_resend: %s", data)
-		}
-		if !strings.Contains(s, `"transitionAt":"`+transitionAt+`"`) {
-			t.Fatalf("expected the transitionAt param: %s", data)
-		}
-	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestEventToActionResult(t *testing.T) {
@@ -710,8 +639,8 @@ func TestHandleAckEvents(t *testing.T) {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":false`) &&
 							strings.Contains(s, `"uninstall_pending_since":null`) &&
-							// forces the next check-in to re-send the policy
-							strings.Contains(s, `"policy_resend":true`) &&
+							// resets the revision so the check-ins re-send the policy
+							strings.Contains(s, `"policy_revision_idx":0`) &&
 							!strings.Contains(s, `"active"`) &&
 							!strings.Contains(s, `"unenrolled_at"`)
 					}), mock.Anything).Return(nil).Once()
@@ -772,7 +701,7 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
-							strings.Contains(s, `"policy_resend":true`) &&
+							strings.Contains(s, `"policy_revision_idx":0`) &&
 							strings.Contains(s, `"uninstall_pending":false`)
 					}), mock.Anything).Return(nil).Once()
 				return m
@@ -1077,7 +1006,7 @@ func TestHandleAckEvents(t *testing.T) {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":true`) &&
 							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
-							!strings.Contains(s, `"policy_resend"`)
+							!strings.Contains(s, `"policy_revision_idx"`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
@@ -1111,7 +1040,7 @@ func TestHandleAckEvents(t *testing.T) {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":true`) &&
 							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
-							!strings.Contains(s, `"policy_resend"`)
+							!strings.Contains(s, `"policy_revision_idx"`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
@@ -1121,8 +1050,8 @@ func TestHandleAckEvents(t *testing.T) {
 			// by REVERT_UNENROLL in a single request. The later REVERT_UNENROLL wins, so
 			// the agent must not be left pending uninstall. Because the agent did stop
 			// its components for the UNENROLL (a complete pair), the policy must be
-			// re-sent: the update clears pending (idempotent) and sets policy_resend,
-			// without deactivating the agent.
+			// re-sent: the update clears pending (idempotent) and resets the policy
+			// revision, without deactivating the agent.
 			name: "batch with unenroll then revert re-sends the policy and is not left pending",
 			agent: &model.Agent{
 				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
@@ -1147,152 +1076,10 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":false`) &&
-							strings.Contains(s, `"policy_resend":true`) &&
+							strings.Contains(s, `"policy_revision_idx":0`) &&
 							!strings.Contains(s, `"active"`) &&
 							!strings.Contains(s, `"unenrolled_at"`)
 					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// A forced REVERT_UNENROLL resend sends the agent's CURRENT revision, so
-			// when the agent acks that same revision the revision does not advance. The
-			// policy_resend marker must still be cleared, otherwise every check-in would
-			// force another resend. The only update clears the marker.
-			name: "policy ack at the current revision clears policy_resend",
-			agent: &model.Agent{
-				Id:                "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:             &model.AgentMetadata{Version: "8.0.0"},
-				PolicyID:          "ed110be4-c2a0-42b8-adc0-94c2f0569207",
-				PolicyRevisionIdx: 1,
-				PolicyResend:      true,
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1"}`),
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				// The revision does not advance (acked == current), so the only write
-				// is the standalone clear of the resend marker.
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
-					mock.MatchedBy(func(body []byte) bool {
-						return strings.Contains(string(body), `"policy_resend":false`)
-					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// When the resent policy did change (the agent acks a higher revision),
-			// policy_resend is cleared in the SAME update that advances the revision,
-			// so a separate write cannot fail and leave the marker set.
-			name: "policy ack advancing the revision clears policy_resend atomically",
-			agent: &model.Agent{
-				Id:                "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:             &model.AgentMetadata{Version: "8.0.0"},
-				PolicyID:          "ed110be4-c2a0-42b8-adc0-94c2f0569207",
-				PolicyRevisionIdx: 1,
-				PolicyResend:      true,
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:2"}`),
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				// A single painless update advances the revision to 2 and clears the
-				// resend marker in the same script.
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
-					mock.MatchedBy(func(body []byte) bool {
-						s := string(body)
-						return strings.Contains(s, `"rev":2`) &&
-							strings.Contains(s, "policy_resend = false")
-					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// The forced resend for an episode carries that episode in its action
-			// ID. An ack matching the episode confirms the resent policy was applied,
-			// so policy_resend is cleared.
-			name: "policy ack matching the resend episode clears policy_resend",
-			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
-				PolicyRevisionIdx:     1,
-				PolicyResend:          true,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z",
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(fmt.Sprintf(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1:%d"}`, episodeNanos("2026-12-09T10:00:00Z"))),
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				// The revision does not advance, so the marker is cleared on its own,
-				// but the clear is guarded by the episode token so it cannot clear a
-				// newer episode's marker.
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
-					mock.MatchedBy(func(body []byte) bool {
-						s := string(body)
-						return strings.Contains(s, "policy_resend = false") &&
-							strings.Contains(s, "uninstall_transition_at == params.transitionAt") &&
-							strings.Contains(s, `"transitionAt":"2026-12-09T10:00:00Z"`)
-					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// When the resent policy also advanced the revision, the marker is
-			// cleared in the same update that advances it, still guarded by the
-			// episode token the ack was validated against.
-			name: "policy ack advancing the revision with the resend episode clears policy_resend guarded by the token",
-			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
-				PolicyRevisionIdx:     1,
-				PolicyResend:          true,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z",
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(fmt.Sprintf(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:2:%d"}`, episodeNanos("2026-12-09T10:00:00Z"))),
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
-					mock.MatchedBy(func(body []byte) bool {
-						s := string(body)
-						return strings.Contains(s, `"rev":2`) &&
-							strings.Contains(s, "policy_resend = false") &&
-							strings.Contains(s, "uninstall_transition_at == params.transitionAt") &&
-							strings.Contains(s, `"transitionAt":"2026-12-09T10:00:00Z"`)
-					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// A stale, same-revision policy ack from before the unenroll has no
-			// episode component, so it must NOT clear policy_resend (the resent
-			// policy has not been acknowledged). No Update must happen.
-			name: "stale policy ack without the resend episode does not clear policy_resend",
-			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				PolicyID:              "ed110be4-c2a0-42b8-adc0-94c2f0569207",
-				PolicyRevisionIdx:     1,
-				PolicyResend:          true,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z",
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(`{"action_id": "policy:ed110be4-c2a0-42b8-adc0-94c2f0569207:1"}`),
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				// No Update: the stale ack must not clear the marker.
 				return m
 			},
 		},

@@ -527,18 +527,6 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 		}
 	}
 
-	// An agent whose unenroll was reverted (REVERT_UNENROLL cleared its
-	// pending-uninstall state) carries the policy_resend marker. Force the policy
-	// resend regardless of the reported revision or output keys so the agent
-	// resumes applying its policy; this covers agents with only Logstash/Kafka
-	// outputs, which have no Elasticsearch output key to trigger the resend above.
-	// The marker is cleared when the agent acknowledges the re-sent policy (see
-	// handlePolicyChange), not here, so a lost response keeps forcing the resend
-	// until the agent confirms it.
-	if agent.PolicyResend {
-		revID = policy.RevisionForce
-	}
-
 	// Send the policy again if the feature is on and the agent tags changed since the last sent policy
 	p, err := ct.pm.GetPolicy(r.Context(), agent.PolicyID)
 	if err != nil || p == nil {
@@ -652,10 +640,6 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 				}
 				actions = append(actions, *actionResp)
 				agentUpdate = update
-				// The policy_resend marker is deliberately NOT cleared here: if this
-				// response is lost the agent never applies the policy, so the marker
-				// must survive to force the resend again. It is cleared when the agent
-				// acknowledges the policy change (handlePolicyChange).
 				break LOOP
 			case <-longPoll.C:
 				zlog.Trace().Msg("fire long poll")
@@ -1407,23 +1391,11 @@ func processPolicy(ctx context.Context, zlog zerolog.Logger, bulker bulk.Bulk, a
 	}
 
 	r := policy.RevisionFromPolicy(pp.Policy)
-	id := r.String()
-	// For a forced REVERT_UNENROLL resend, append an episode identifier to the
-	// action ID so a stale, same-revision policy ack from before the unenroll
-	// cannot be mistaken for an acknowledgement of this resend (which clears
-	// policy_resend). RevisionFromString ignores a trailing component, so revision
-	// parsing is unaffected; a normal policy change keeps the plain
-	// "policy:<id>:<rev>" ID.
-	if agent.PolicyResend {
-		if ep := resendEpisode(agent); ep > 0 {
-			id = fmt.Sprintf("%s:%d", id, ep)
-		}
-	}
 	resp := Action{
 		AgentId:   agent.Id,
 		CreatedAt: pp.Policy.Timestamp,
 		Data:      ad,
-		Id:        id,
+		Id:        r.String(),
 		Type:      POLICYCHANGE,
 	}
 
