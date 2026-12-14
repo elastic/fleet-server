@@ -852,6 +852,33 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// The lookup of the UNENROLL action document addressed to the agent fails.
+			// The ack fails so the agent retries it, and neither the action result
+			// nor the agent document is written.
+			name: "unenroll ack fails when the action document addressed to the agent cannot be looked up",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"
+			    }`),
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", false)), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`)}},
+				}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", true)), mock.Anything).Return(&es.ResultT{}, errors.New("network error"))
+				// No Create or Update mock: nothing may be written.
+				return m
+			},
+		},
+		{
 			// A stale UNENROLL replay arriving after a REVERT_UNENROLL (the agent
 			// already left pending uninstall) must NOT re-open a new episode and
 			// invalidate the freshly minted output keys. The episode token (set by the

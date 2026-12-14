@@ -24,6 +24,7 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/api"
 	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
+	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
 )
 
 // Test_Agent_Revert_Unenroll_Action verifies the Fleet Server side of the
@@ -83,6 +84,7 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	AgentAck(t, ctx, srv, gotUnenrollID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentPendingUninstall(t, ctx, srv, resp.Item.Id)
 	AssertAgentUninstallTransitionSeqNo(t, ctx, srv, resp.Item.Id, unenrollActionID)
+	ftesting.VerifyAPIKeyInvalidated(t, ctx, ftesting.LocalESURL(), initialKeyID, true)
 
 	t.Log("Create REVERT_UNENROLL action (payload-free)")
 	revertActionID := uuid.Must(uuid.NewV4()).String()
@@ -113,6 +115,7 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	resentKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
 	require.NotEmpty(t, resentKeyID, "expected the re-sent policy to carry a default output key")
 	require.NotEqual(t, initialKeyID, resentKeyID, "expected the output key revoked on unenroll to be regenerated, not reused")
+	ftesting.VerifyAPIKeyInvalidated(t, ctx, ftesting.LocalESURL(), resentKeyID, false)
 
 	t.Log("Ack the policy; Fleet Server ignores it until the agent reports the policy")
 	AgentAck(t, ctx, srv, policyActionID, resp.Item.Id, resp.Item.AccessApiKey)
