@@ -9,8 +9,7 @@ entries:
         to back with their full state.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8197
       issue: []
       impact: ""
       action: ""
@@ -23,8 +22,7 @@ entries:
       description: Fleet Server loads only the policies that it needs in its health checks and in static token enrollments instead of all the policies.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8224
       issue: []
       impact: ""
       action: ""
@@ -37,8 +35,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8247
       issue: []
       impact: ""
       action: ""
@@ -51,8 +48,7 @@ entries:
       description: Fleet Server rejects enrollments that use a static policy token without a policy_id.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8224
       issue: []
       impact: ""
       action: ""
@@ -65,8 +61,7 @@ entries:
       description: When the OpAMP endpoint was enabled, Fleet Server counted each API request two times in the active and total route metrics. Requests that a route limit rejected did not show in the request log or in APM. Fleet Server now counts each request one time and logs and traces rejected requests like other responses.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8276
       issue: []
       impact: ""
       action: ""
@@ -81,8 +76,7 @@ entries:
         long initial policy loads.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8277
       issue:
         - https://github.com/elastic/fleet-server/issues/8275
       impact: ""
@@ -96,8 +90,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8421
       issue: []
       impact: ""
       action: ""
@@ -110,8 +103,7 @@ entries:
       description: Each Fleet Server instance dispatches an action only to the Elastic Agents that are connected to it. In large-scale environments Fleet Server uses less memory and Elastic Agents get actions with less delay.
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/8360
-        - https://github.com/elastic/fleet-server/pull/8499
+        - https://github.com/elastic/fleet-server/pull/8391
       issue: []
       impact: ""
       action: ""
