@@ -5,18 +5,7 @@ entries:
       description: ""
       component: fleet-server
       pr:
-        - https://github.com/elastic/fleet-server/pull/7979
         - https://github.com/elastic/fleet-server/pull/8247
-        - https://github.com/elastic/fleet-server/pull/8313
-        - https://github.com/elastic/fleet-server/pull/8395
-        - https://github.com/elastic/fleet-server/pull/8370
-        - https://github.com/elastic/fleet-server/pull/8397
-        - https://github.com/elastic/fleet-server/pull/8394
-        - https://github.com/elastic/fleet-server/pull/8396
-        - https://github.com/elastic/fleet-server/pull/8501
-      issue:
-        - https://github.com/elastic/fleet-server/issues/8385
-        - https://github.com/elastic/fleet-server/issues/8393
       impact: ""
       action: ""
       timestamp: 1794821809
@@ -29,16 +18,8 @@ entries:
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8421
-        - https://github.com/elastic/fleet-server/pull/8395
-        - https://github.com/elastic/fleet-server/pull/8370
-        - https://github.com/elastic/fleet-server/pull/8397
-        - https://github.com/elastic/fleet-server/pull/8394
-        - https://github.com/elastic/fleet-server/pull/8396
-        - https://github.com/elastic/fleet-server/pull/8501
       issue:
         - https://github.com/elastic/fleet-server/issues/8355
-        - https://github.com/elastic/fleet-server/issues/8385
-        - https://github.com/elastic/fleet-server/issues/8393
       impact: ""
       action: ""
       timestamp: 1795455583
@@ -51,16 +32,8 @@ entries:
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8391
-        - https://github.com/elastic/fleet-server/pull/8395
-        - https://github.com/elastic/fleet-server/pull/8370
-        - https://github.com/elastic/fleet-server/pull/8397
-        - https://github.com/elastic/fleet-server/pull/8394
-        - https://github.com/elastic/fleet-server/pull/8396
-        - https://github.com/elastic/fleet-server/pull/8501
       issue:
         - https://github.com/elastic/fleet-server/issues/8290
-        - https://github.com/elastic/fleet-server/issues/8385
-        - https://github.com/elastic/fleet-server/issues/8393
       impact: ""
       action: ""
       timestamp: 1795539592
@@ -73,7 +46,6 @@ entries:
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8471
-        - https://github.com/elastic/fleet-server/pull/8501
       issue:
         - https://github.com/elastic/fleet-server/issues/8457
       impact: ""
