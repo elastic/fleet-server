@@ -25,14 +25,15 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 )
 
-// Test_Agent_Reenroll_Action verifies the Fleet Server side of the REENROLL
-// action, which undoes an UNENROLL while the agent is still pending uninstall.
-// The agent is unenrolled (entering the pending-uninstall state), then receives
-// and acknowledges a payload-free REENROLL: Fleet Server clears the
-// pending-uninstall state and, on the next check-in, re-sends the policy with a
-// freshly minted Elasticsearch output key so the agent resumes normal operation.
-// It follows the same pattern as Test_Agent_Uninstall_Action.
-func Test_Agent_Reenroll_Action(t *testing.T) {
+// Test_Agent_Revert_Unenroll_Action verifies the Fleet Server side of the
+// REVERT_UNENROLL action, which undoes an UNENROLL while the agent is still
+// pending uninstall. The agent is unenrolled (entering the pending-uninstall
+// state), then receives and acknowledges a payload-free REVERT_UNENROLL: Fleet
+// Server clears the pending-uninstall state and, on the next check-in, re-sends
+// the policy with a freshly minted Elasticsearch output key so the agent
+// resumes normal operation. It follows the same pattern as
+// Test_Agent_Uninstall_Action.
+func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -53,12 +54,12 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	initialKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
 	require.NotEmpty(t, initialKeyID, "expected the initial policy to mint a default output key")
 
-	// Give the UNENROLL and REENROLL actions distinct, increasing created_at
-	// timestamps so the episode-token (uninstall_transition_at) record-and-compare
-	// path is exercised: the REENROLL must be created after the UNENROLL to be
-	// accepted as its reversal.
+	// Give the UNENROLL and REVERT_UNENROLL actions distinct, increasing
+	// created_at timestamps so the episode-token (uninstall_transition_at)
+	// record-and-compare path is exercised: the REVERT_UNENROLL must be created
+	// after the UNENROLL to be accepted as its reversal.
 	unenrollTS := time.Now().UTC().Format(time.RFC3339)
-	reenrollTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+	revertTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
 
 	t.Log("Create UNENROLL action (first step of the remote-uninstall flow)")
 	unenrollActionID := uuid.Must(uuid.NewV4()).String()
@@ -79,34 +80,34 @@ func Test_Agent_Reenroll_Action(t *testing.T) {
 	AssertAgentPendingUninstall(t, ctx, srv, resp.Item.Id)
 	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, unenrollTS)
 
-	t.Log("Create REENROLL action (payload-free)")
-	reenrollActionID := uuid.Must(uuid.NewV4()).String()
+	t.Log("Create REVERT_UNENROLL action (payload-free)")
+	revertActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{resp.Item.Id},
-		Timestamp:  reenrollTS,
+		Timestamp:  revertTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
-		ActionID:   reenrollActionID,
-		Type:       string(api.REENROLL),
+		ActionID:   revertActionID,
+		Type:       string(api.REVERTUNENROLL),
 	})
 
-	t.Log("Checkin so that the pending-uninstall agent receives the REENROLL action")
+	t.Log("Checkin so that the pending-uninstall agent receives the REVERT_UNENROLL action")
 	// Send the ack_token from the UNENROLL check-in so the action cursor advances
-	// past the UNENROLL and only the REENROLL is returned.
-	_, gotReenrollID, reenrollAckToken := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, string(api.REENROLL), uninstallableCheckinBody(unenrollAckToken))
-	require.Equal(t, reenrollActionID, gotReenrollID, "expected to receive the created REENROLL action")
+	// past the UNENROLL and only the REVERT_UNENROLL is returned.
+	_, gotRevertID, revertAckToken := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, string(api.REVERTUNENROLL), uninstallableCheckinBody(unenrollAckToken))
+	require.Equal(t, revertActionID, gotRevertID, "expected to receive the created REVERT_UNENROLL action")
 
-	t.Log("Ack the REENROLL action; Fleet Server clears the pending-uninstall state")
-	AgentAck(t, ctx, srv, gotReenrollID, resp.Item.Id, resp.Item.AccessApiKey)
-	AssertAgentReenrolled(t, ctx, srv, resp.Item.Id)
-	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, reenrollTS)
+	t.Log("Ack the REVERT_UNENROLL action; Fleet Server clears the pending-uninstall state")
+	AgentAck(t, ctx, srv, gotRevertID, resp.Item.Id, resp.Item.AccessApiKey)
+	AssertAgentUnenrollReverted(t, ctx, srv, resp.Item.Id)
+	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, revertTS)
 
-	t.Log("Checkin again; the re-enrolled agent receives its policy with a fresh Elasticsearch output key")
+	t.Log("Checkin again; the agent receives its policy with a fresh Elasticsearch output key")
 	// CheckinWithBodyToken asserts the POLICY_CHANGE carries a non-empty default
 	// output api_key; comparing the key ID with the initial one below proves the
 	// key invalidated on unenroll was regenerated. The policy_resend marker is
 	// still set at this point: it is cleared only when the agent acknowledges the
 	// policy, so a lost response keeps forcing the resend.
-	_, policyActionID, _ := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE", uninstallableCheckinBody(reenrollAckToken))
+	_, policyActionID, _ := CheckinWithBodyToken(t, ctx, srv, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE", uninstallableCheckinBody(revertAckToken))
 	resentKeyID := defaultOutputAPIKeyID(t, ctx, srv, resp.Item.Id)
 	require.NotEmpty(t, resentKeyID, "expected the re-sent policy to carry a default output key")
 	require.NotEqual(t, initialKeyID, resentKeyID, "expected the output key revoked on unenroll to be regenerated, not reused")
@@ -132,12 +133,13 @@ var logstashOnlyPolicyData = model.PolicyData{
 	}},
 }
 
-// Test_Agent_Reenroll_Action_LogstashOnly verifies that the policy_resend marker
-// alone forces the policy resend after a REENROLL. The agent has only a Logstash
-// output and every check-in reports the current policy ID and revision, so
-// nothing but the marker can trigger the resend. The marker keeps forcing it on
-// each check-in until the agent acknowledges the re-sent policy.
-func Test_Agent_Reenroll_Action_LogstashOnly(t *testing.T) {
+// Test_Agent_Revert_Unenroll_Action_LogstashOnly verifies that the
+// policy_resend marker alone forces the policy resend after a REVERT_UNENROLL.
+// The agent has only a Logstash output and every check-in reports the current
+// policy ID and revision, so nothing but the marker can trigger the resend. The
+// marker keeps forcing it on each check-in until the agent acknowledges the
+// re-sent policy.
+func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -163,10 +165,10 @@ func Test_Agent_Reenroll_Action_LogstashOnly(t *testing.T) {
 	require.NotZero(t, rev, "expected the initial policy ack to record the policy revision")
 
 	t.Log("Checkin reporting the current policy; without the marker no policy is sent")
-	ackToken := reenrollCheckinLongPoll(t, ctx, srv, agentID, key, "", policyID, rev)
+	ackToken := revertCheckinLongPoll(t, ctx, srv, agentID, key, "", policyID, rev)
 
 	unenrollTS := time.Now().UTC().Format(time.RFC3339)
-	reenrollTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+	revertTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
 
 	t.Log("Create, deliver and ack the UNENROLL action")
 	unenrollActionID := uuid.Must(uuid.NewV4()).String()
@@ -177,31 +179,31 @@ func Test_Agent_Reenroll_Action_LogstashOnly(t *testing.T) {
 		ActionID:   unenrollActionID,
 		Type:       string(api.UNENROLL),
 	})
-	action, ackToken := reenrollCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
+	action, ackToken := revertCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
 	require.Equal(t, unenrollActionID, action.Id, "expected to receive the created UNENROLL action")
 	AgentAck(t, ctx, srv, action.Id, agentID, key)
 	AssertAgentPendingUninstall(t, ctx, srv, agentID)
 
-	t.Log("Create, deliver and ack the REENROLL action")
-	reenrollActionID := uuid.Must(uuid.NewV4()).String()
+	t.Log("Create, deliver and ack the REVERT_UNENROLL action")
+	revertActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{agentID},
-		Timestamp:  reenrollTS,
+		Timestamp:  revertTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
-		ActionID:   reenrollActionID,
-		Type:       string(api.REENROLL),
+		ActionID:   revertActionID,
+		Type:       string(api.REVERTUNENROLL),
 	})
-	action, ackToken = reenrollCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
-	require.Equal(t, reenrollActionID, action.Id, "expected to receive the created REENROLL action")
+	action, ackToken = revertCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
+	require.Equal(t, revertActionID, action.Id, "expected to receive the created REVERT_UNENROLL action")
 	AgentAck(t, ctx, srv, action.Id, agentID, key)
-	AssertAgentReenrolled(t, ctx, srv, agentID)
+	AssertAgentUnenrollReverted(t, ctx, srv, agentID)
 
 	t.Log("Checkin reporting the current policy; the marker forces the resend")
-	first, _ := reenrollCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
+	first, _ := revertCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
 	require.Equal(t, api.POLICYCHANGE, first.Type, "expected the policy to be re-sent")
 
 	t.Log("Checkin again without acknowledging; the marker still forces the resend")
-	second, _ := reenrollCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
+	second, _ := revertCheckin(t, ctx, srv, agentID, key, ackToken, policyID, rev)
 	require.Equal(t, api.POLICYCHANGE, second.Type, "expected the policy to be re-sent until it is acknowledged")
 	require.Equal(t, first.Id, second.Id, "expected both resends to carry the same episode-tagged action ID")
 
@@ -210,9 +212,9 @@ func Test_Agent_Reenroll_Action_LogstashOnly(t *testing.T) {
 	AssertAgentPolicyResendCleared(t, ctx, srv, agentID)
 }
 
-// reenrollCheckinBody is a check-in body that reports the policy the agent runs,
+// revertCheckinBody is a check-in body that reports the policy the agent runs,
 // with the ack_token from the previous response when non-empty.
-func reenrollCheckinBody(t *testing.T, ackToken, policyID string, rev int64) []byte {
+func revertCheckinBody(t *testing.T, ackToken, policyID string, rev int64) []byte {
 	t.Helper()
 	req := map[string]any{
 		"status":              "online",
@@ -228,7 +230,7 @@ func reenrollCheckinBody(t *testing.T, ackToken, policyID string, rev int64) []b
 	return body
 }
 
-func doReenrollCheckin(ctx context.Context, srv *tserver, agentID, key string, body []byte) (api.CheckinResponse, error) {
+func doRevertCheckin(ctx context.Context, srv *tserver, agentID, key string, body []byte) (api.CheckinResponse, error) {
 	var checkinResp api.CheckinResponse
 	req, err := http.NewRequestWithContext(ctx, "POST", srv.buildURL(agentID, "checkin"), bytes.NewReader(body))
 	if err != nil {
@@ -248,13 +250,13 @@ func doReenrollCheckin(ctx context.Context, srv *tserver, agentID, key string, b
 	return checkinResp, json.NewDecoder(res.Body).Decode(&checkinResp)
 }
 
-// reenrollCheckin sends a check-in reporting the policy the agent runs and
+// revertCheckin sends a check-in reporting the policy the agent runs and
 // returns its single action and the response's ack_token.
-func reenrollCheckin(t *testing.T, ctx context.Context, srv *tserver, agentID, key, ackToken, policyID string, rev int64) (api.Action, string) {
+func revertCheckin(t *testing.T, ctx context.Context, srv *tserver, agentID, key, ackToken, policyID string, rev int64) (api.Action, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	checkinResp, err := doReenrollCheckin(ctx, srv, agentID, key, reenrollCheckinBody(t, ackToken, policyID, rev))
+	checkinResp, err := doRevertCheckin(ctx, srv, agentID, key, revertCheckinBody(t, ackToken, policyID, rev))
 	require.NoError(t, err, "expected the checkin to return an action at once")
 	require.Len(t, checkinResp.Actions, 1, "expected exactly one action")
 	if checkinResp.AckToken != nil {
@@ -263,14 +265,14 @@ func reenrollCheckin(t *testing.T, ctx context.Context, srv *tserver, agentID, k
 	return checkinResp.Actions[0], ackToken
 }
 
-// reenrollCheckinLongPoll sends a check-in reporting the policy the agent runs
+// revertCheckinLongPoll sends a check-in reporting the policy the agent runs
 // and asserts it stays open because no action or policy is due. It returns the
 // ack_token unchanged.
-func reenrollCheckinLongPoll(t *testing.T, ctx context.Context, srv *tserver, agentID, key, ackToken, policyID string, rev int64) string {
+func revertCheckinLongPoll(t *testing.T, ctx context.Context, srv *tserver, agentID, key, ackToken, policyID string, rev int64) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	checkinResp, err := doReenrollCheckin(ctx, srv, agentID, key, reenrollCheckinBody(t, ackToken, policyID, rev))
+	checkinResp, err := doRevertCheckin(ctx, srv, agentID, key, revertCheckinBody(t, ackToken, policyID, rev))
 	if errors.Is(err, context.DeadlineExceeded) {
 		return ackToken
 	}
@@ -291,24 +293,24 @@ func defaultOutputAPIKeyID(t *testing.T, ctx context.Context, srv *tserver, agen
 	return ""
 }
 
-// AssertAgentReenrolled reads the agent document and asserts it has left the
-// pending-uninstall state after a REENROLL ack: it stays active, uninstall_pending
-// and uninstall_pending_since are cleared, and the policy_resend marker is set so
-// the next check-in re-sends the policy.
-func AssertAgentReenrolled(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
+// AssertAgentUnenrollReverted reads the agent document and asserts it has left
+// the pending-uninstall state after a REVERT_UNENROLL ack: it stays active,
+// uninstall_pending and uninstall_pending_since are cleared, and the
+// policy_resend marker is set so the next check-in re-sends the policy.
+func AssertAgentUnenrollReverted(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
 	t.Helper()
 
 	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	require.True(t, agent.Active, "expected agent to remain active after REENROLL")
-	require.False(t, agent.UninstallPending, "expected uninstall_pending to be cleared after REENROLL")
-	require.Empty(t, agent.UninstallPendingSince, "expected uninstall_pending_since to be cleared after REENROLL")
+	require.True(t, agent.Active, "expected agent to remain active after REVERT_UNENROLL")
+	require.False(t, agent.UninstallPending, "expected uninstall_pending to be cleared after REVERT_UNENROLL")
+	require.Empty(t, agent.UninstallPendingSince, "expected uninstall_pending_since to be cleared after REVERT_UNENROLL")
 	require.True(t, agent.PolicyResend, "expected policy_resend to be set so the next check-in re-sends the policy")
 }
 
 // AssertAgentUninstallTransitionAt asserts that the agent's episode token
-// (uninstall_transition_at) equals the expected action created_at, confirming the
-// acknowledged UNENROLL/REENROLL action's timestamp was recorded.
+// (uninstall_transition_at) equals the expected action created_at, confirming
+// the acknowledged UNENROLL/REVERT_UNENROLL action's timestamp was recorded.
 func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *tserver, agentID, expected string) {
 	t.Helper()
 

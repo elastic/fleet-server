@@ -32,9 +32,9 @@ const (
 	POLICYCHANGE         ActionType = "POLICY_CHANGE"
 	POLICYREASSIGN       ActionType = "POLICY_REASSIGN"
 	PRIVILEGELEVELCHANGE ActionType = "PRIVILEGE_LEVEL_CHANGE"
-	REENROLL             ActionType = "REENROLL"
 	REQUESTDIAGNOSTICS   ActionType = "REQUEST_DIAGNOSTICS"
 	RESTART              ActionType = "RESTART"
+	REVERTUNENROLL       ActionType = "REVERT_UNENROLL"
 	SETTINGS             ActionType = "SETTINGS"
 	UNENROLL             ActionType = "UNENROLL"
 	UNINSTALL            ActionType = "UNINSTALL"
@@ -56,11 +56,11 @@ func (e ActionType) Valid() bool {
 		return true
 	case PRIVILEGELEVELCHANGE:
 		return true
-	case REENROLL:
-		return true
 	case REQUESTDIAGNOSTICS:
 		return true
 	case RESTART:
+		return true
+	case REVERTUNENROLL:
 		return true
 	case SETTINGS:
 		return true

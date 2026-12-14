@@ -136,8 +136,8 @@ func (c *CacheT) SetAction(action model.Action) {
 // This will only return a `model.Action` with the action ID, action Type and
 // creation Timestamp set, because `SetAction` only caches those fields. The
 // timestamp is preserved so acks that depend on the action's created_at (the
-// UNENROLL/REENROLL episode token) behave the same on a cache hit as on a fresh
-// Elasticsearch lookup.
+// UNENROLL/REVERT_UNENROLL episode token) behave the same on a cache hit as on
+// a fresh Elasticsearch lookup.
 func (c *CacheT) GetAction(id string) (model.Action, bool) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()

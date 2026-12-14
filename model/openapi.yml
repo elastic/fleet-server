@@ -573,7 +573,7 @@ components:
           enum:
             - "UPGRADE"
             - "UNENROLL"
-            - "REENROLL"
+            - "REVERT_UNENROLL"
             - "POLICY_CHANGE"
             - "POLICY_REASSIGN"
             - "SETTINGS"
@@ -703,9 +703,9 @@ components:
     actionUnenroll:
       description: The UNENROLL action data.
       # unenroll actions have no `data` attribute
-    actionReenroll:
-      description: The REENROLL action data.
-      # reenroll actions have no `data` attribute
+    actionRevertUnenroll:
+      description: The REVERT_UNENROLL action data.
+      # revert unenroll actions have no `data` attribute
     actionUninstall:
       description: The UNINSTALL action data.
       # uninstall actions have no `data` attribute

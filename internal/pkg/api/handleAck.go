@@ -34,10 +34,11 @@ import (
 
 const (
 	TypeUnenroll  = "UNENROLL"
-	TypeReenroll  = "REENROLL"
 	TypeUpgrade   = "UPGRADE"
 	TypeMigrate   = "MIGRATE"
 	TypeUninstall = "UNINSTALL"
+
+	TypeRevertUnenroll = "REVERT_UNENROLL"
 )
 
 // ackResponseAction is the value of the action field in every AckResponse.
@@ -225,11 +226,11 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	// instead keep the agent's access key and move it into the pending-uninstall
 	// state so a follow-up UNINSTALL can still reach it, until a later UNINSTALL
 	// finally invalidates it. (The agent itself enforces which actions it accepts
-	// while awaiting uninstall; Fleet Server does not filter.)
-	// reenrolls collects REENROLL acks, which return a pending-uninstall agent to
-	// normal operation (see handleReenroll).
+	// while awaiting uninstall; Fleet Server does not filter.) reverts collects
+	// REVERT_UNENROLL acks, which return a pending-uninstall agent to normal
+	// operation (see handleRevertUnenroll).
 	var invalidateIdxs []int
-	var unenrolls, reenrolls transitionAcks
+	var unenrolls, reverts transitionAcks
 	// uninstallAcked records whether an UNINSTALL ack drove the terminal
 	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
 	// agent from a plain unenrolled one).
@@ -324,7 +325,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 
 		if err := ack.handleActionResult(ctx, zlog, agent, action, ev); err != nil {
 			setError(n, err)
-			// Record a failed result write for a pending/reenroll action so the
+			// Record a failed result write for an UNENROLL/REVERT_UNENROLL action so the
 			// post-loop handling can fail the paired action too. An action the agent
 			// reported as failed is never applied, and a stale one (not newer than
 			// the episode token) is ignored, so neither has a transition to pair.
@@ -334,8 +335,8 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					if agentSupportsUninstall(log, agent) {
 						unenrolls.resultFailed = true
 					}
-				case TypeReenroll:
-					reenrolls.resultFailed = true
+				case TypeRevertUnenroll:
+					reverts.resultFailed = true
 				}
 			}
 		} else {
@@ -364,12 +365,12 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 					} else {
 						invalidateIdxs = append(invalidateIdxs, n)
 					}
-				case TypeReenroll:
-					// REENROLL undoes an UNENROLL while the agent is still pending
+				case TypeRevertUnenroll:
+					// REVERT_UNENROLL undoes an UNENROLL while the agent is still pending
 					// uninstall: clear the pending-uninstall state so the agent
 					// resumes normal operation, and set the policy_resend marker so
-					// the next check-in re-sends the policy (see handleReenroll).
-					reenrolls.add(n, action.Timestamp)
+					// the next check-in re-sends the policy (see handleRevertUnenroll).
+					reverts.add(n, action.Timestamp)
 				case TypeMigrate, TypeUninstall:
 					// Terminal: the agent is effectively gone, so invalidate its API
 					// keys and mark it inactive.
@@ -402,13 +403,13 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		}
 	}
 
-	// Process the non-terminal UNENROLL (enter pending-uninstall) and REENROLL
-	// (leave pending-uninstall) acks. Both set opposite agent states; the agent's
-	// final state is the one requested by the newest action.
+	// Process the non-terminal UNENROLL (enter pending-uninstall) and
+	// REVERT_UNENROLL (leave pending-uninstall) acks. Both set opposite agent
+	// states; the agent's final state is the one requested by the newest action.
 	//
 	// Only transitions that supersede the persisted episode token
 	// (uninstall_transition_at) are eligible, so a stale or replayed ack can
-	// neither win the selection nor count as a completed unenroll-then-reenroll
+	// neither win the selection nor count as a completed unenroll-then-revert
 	// pair. Among the eligible transitions the newer action (by created_at, with
 	// request order as a tiebreak for equal/missing timestamps) wins. The newest
 	// action of each type by created_at is passed to the handler.
@@ -429,20 +430,19 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		}
 
 		switch {
-		case (unenrolls.resultFailed && reenrolls.eligible(token)) || (reenrolls.resultFailed && unenrollEligible):
-			// One half of an unenroll+reenroll pair failed to record its result.
+		case (unenrolls.resultFailed && reverts.eligible(token)) || (reverts.resultFailed && unenrollEligible):
+			// One half of an unenroll+revert pair failed to record its result.
 			// Fail the other half too and apply no transition, so the agent retries
 			// the whole pair rather than being left on a partial transition.
-			setErrors(errors.New("unenroll/reenroll pair acknowledged only in part; retry both"), reenrolls.idxs, unenrolls.idxs)
-		case reenrollWinsBatch(&reenrolls, &unenrolls, token):
-			// An eligible UNENROLL in the same batch (a complete
-			// unenroll-then-reenroll pair) means the agent stopped its components,
-			// so the policy is re-sent even if the REENROLL carries no created_at.
-			// On failure, fail both halves of the pair so the agent retries the
-			// whole transition.
-			if err := ack.handleReenroll(ctx, zlog, agent, reenrolls.createdAt, unenrollEligible); err != nil {
-				zlog.Error().Err(err).Msg("handle reenroll event")
-				setErrors(err, reenrolls.idxs)
+			setErrors(errors.New("unenroll/revert pair acknowledged only in part; retry both"), reverts.idxs, unenrolls.idxs)
+		case revertUnenrollWinsBatch(&reverts, &unenrolls, token):
+			// An eligible UNENROLL in the same batch (a complete unenroll-then-revert
+			// pair) means the agent stopped its components, so the policy is re-sent
+			// even if the REVERT_UNENROLL carries no created_at. On failure, fail both
+			// halves of the pair so the agent retries the whole transition.
+			if err := ack.handleRevertUnenroll(ctx, zlog, agent, reverts.createdAt, unenrollEligible); err != nil {
+				zlog.Error().Err(err).Msg("handle revert unenroll event")
+				setErrors(err, reverts.idxs)
 				if unenrollEligible {
 					setErrors(err, unenrolls.idxs)
 				}
@@ -558,13 +558,13 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	vSpan.End()
 
 	// Clear the resend marker once the agent acknowledges the forced resend. A
-	// forced REENROLL resend sends the current revision, so the ack often does not
-	// advance the revision — clearing only on advance would leave the marker set
-	// and force a resend on every check-in. When an episode is set the resend
-	// action ID carries it, so clear only on an ack matching the episode; this
-	// prevents a stale, same-revision policy ack from before the unenroll from
-	// clearing the marker prematurely. Without an episode (a reenroll that recorded
-	// no token) fall back to an ack at or past the current revision.
+	// forced REVERT_UNENROLL resend sends the current revision, so the ack often
+	// does not advance the revision — clearing only on advance would leave the
+	// marker set and force a resend on every check-in. When an episode is set the
+	// resend action ID carries it, so clear only on an ack matching the episode;
+	// this prevents a stale, same-revision policy ack from before the unenroll
+	// from clearing the marker prematurely. Without an episode (a revert that
+	// recorded no token) fall back to an ack at or past the current revision.
 	clearPolicyResend := agent.PolicyResend &&
 		((episode > 0 && matchedResendEpisode) || (episode == 0 && maxAckedRev >= origRev))
 
@@ -897,10 +897,11 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 
 	// Ignore a stale replay: an UNENROLL whose action was created at or before the
 	// last applied transition belongs to an episode the agent has already left
-	// (for example a duplicate UNENROLL ack arriving after a REENROLL). Acting on
-	// it would re-enter pending uninstall and invalidate the freshly minted output
-	// keys. An UNENROLL whose state write failed leaves the token unchanged, so its
-	// retry still applies unless a REENROLL recorded a newer token in the meantime.
+	// (for example a duplicate UNENROLL ack arriving after a REVERT_UNENROLL).
+	// Acting on it would re-enter pending uninstall and invalidate the freshly
+	// minted output keys. An UNENROLL whose state write failed leaves the token
+	// unchanged, so its retry still applies unless a REVERT_UNENROLL recorded a
+	// newer token in the meantime.
 	if !supersedes(unenrollCreatedAt, agent.UninstallTransitionAt) {
 		zlog.Info().
 			Str("unenroll_created_at", unenrollCreatedAt).
@@ -922,10 +923,10 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 		}
 	}
 
-	// Clear the output key fields on the agent document so that, when the agent
-	// re-enrolls, policy preparation regenerates fresh keys instead of reusing a
+	// Clear the output key fields on the agent document so that, when the unenroll
+	// is reverted, policy preparation regenerates fresh keys instead of reusing a
 	// revoked key or a deleted secret reference. Doing this here (on the unenroll
-	// ack) rather than on re-enrollment keeps the consequences of the unenroll with
+	// ack) rather than on the revert keeps the consequences of the unenroll with
 	// the unenroll. PermissionsHash is deliberately kept: the check-in missing-key
 	// recovery guard uses "APIKey empty but PermissionsHash set" to force a policy
 	// resend that regenerates the key; ToRetire bookkeeping is also preserved for
@@ -948,8 +949,8 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 		dl.FieldUpdatedAt:        now,
 	}
 	// Advance the episode token to this UNENROLL action's created_at so a later
-	// REENROLL is accepted only if it was created after this unenroll, and a
-	// replay of an earlier transition is ignored.
+	// REVERT_UNENROLL is accepted only if it was created after this unenroll, and
+	// a replay of an earlier transition is ignored.
 	if unenrollCreatedAt != "" {
 		doc[dl.FieldUninstallTransitionAt] = unenrollCreatedAt
 	}
@@ -979,9 +980,9 @@ func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger
 	// Revoke the output keys and delete their secrets only once the agent document
 	// no longer references them, so the agent stops shipping data to its outputs.
 	// If the write above fails nothing has been revoked, so the document never
-	// points at a revoked key or a deleted secret: a retried UNENROLL repeats this,
-	// and a REENROLL acknowledged before that retry re-sends the policy with the
-	// still-valid keys.
+	// points at a revoked key or a deleted secret: a retried UNENROLL repeats
+	// this, and a REVERT_UNENROLL acknowledged before that retry re-sends the
+	// policy with the still-valid keys.
 	if len(outputKeys) > 0 {
 		zlog.Info().Any("fleet.policy.apiKeyIDsToRetire", outputKeys).Msg("handleUninstallPending invalidate output API keys")
 		ack.invalidateAPIKeys(ctx, zlog, outputKeys, "")
@@ -1008,9 +1009,10 @@ func beforeRFC3339(a, b string) bool {
 }
 
 // transitionAcks collects the acks of one pending-uninstall transition type
-// (UNENROLL or REENROLL) in an ack request. The newest action (by created_at, not
-// request order) is compared against the episode token (uninstall_transition_at)
-// so a stale or replayed ack cannot flip a newer episode.
+// (UNENROLL or REVERT_UNENROLL) in an ack request. The newest action (by
+// created_at, not request order) is compared against the episode token
+// (uninstall_transition_at) so a stale or replayed ack cannot flip a newer
+// episode.
 type transitionAcks struct {
 	idxs      []int  // request positions of the acks to apply
 	createdAt string // created_at of the newest action
@@ -1018,7 +1020,7 @@ type transitionAcks struct {
 	// resultFailed records that an ack the agent reported as successful, for an
 	// action newer than the episode token, failed to record its action result.
 	// The agent retries only failed items, so the other half of an
-	// unenroll+reenroll pair must then be failed too rather than acted on as a
+	// unenroll+revert pair must then be failed too rather than acted on as a
 	// partial transition.
 	resultFailed bool
 }
@@ -1035,22 +1037,22 @@ func (t *transitionAcks) eligible(token string) bool {
 	return len(t.idxs) > 0 && supersedes(t.createdAt, token)
 }
 
-// reenrollWinsBatch reports whether REENROLL is the transition to apply. When
-// both an eligible UNENROLL and REENROLL are present the newer action by
-// created_at wins; on equal/missing timestamps the one later in the request wins,
-// comparing the request positions of those newest actions. When only one is
-// eligible, that one wins.
-func reenrollWinsBatch(reenrolls, unenrolls *transitionAcks, token string) bool {
-	if !reenrolls.eligible(token) {
+// revertUnenrollWinsBatch reports whether REVERT_UNENROLL is the transition to
+// apply. When both an eligible UNENROLL and REVERT_UNENROLL are present the
+// newer action by created_at wins; on equal/missing timestamps the one later in
+// the request wins, comparing the request positions of those newest actions.
+// When only one is eligible, that one wins.
+func revertUnenrollWinsBatch(reverts, unenrolls *transitionAcks, token string) bool {
+	if !reverts.eligible(token) {
 		return false
 	}
 	if !unenrolls.eligible(token) {
 		return true
 	}
-	if reenrolls.createdAt != unenrolls.createdAt {
-		return !beforeRFC3339(reenrolls.createdAt, unenrolls.createdAt)
+	if reverts.createdAt != unenrolls.createdAt {
+		return !beforeRFC3339(reverts.createdAt, unenrolls.createdAt)
 	}
-	return reenrolls.newestIdx > unenrolls.newestIdx
+	return reverts.newestIdx > unenrolls.newestIdx
 }
 
 // supersedes reports whether an action created at createdAt supersedes the
@@ -1093,49 +1095,51 @@ func ackEpisode(actionID string) int64 {
 	return ep
 }
 
-// handleReenroll processes a REENROLL ack, returning an agent that was unenrolled
-// for a remote uninstall to normal operation. It clears the pending-uninstall
-// state (uninstall_pending and uninstall_pending_since), records the REENROLL as
-// the latest transition (uninstall_transition_at) so the UNENROLL episode it
-// cancels cannot be reopened by a late-retried UNENROLL ack, and sets the
-// policy_resend marker so the next check-in re-sends the policy regardless of the
-// agent's reported revision or output keys (required for agents whose only
-// outputs are Logstash/Kafka, which have no Elasticsearch key to otherwise trigger
-// a resend). The agent relies on that resend to restart the components the
+// handleRevertUnenroll processes a REVERT_UNENROLL ack, returning an agent that
+// was unenrolled for a remote uninstall to normal operation. It clears the
+// pending-uninstall state (uninstall_pending and uninstall_pending_since),
+// records the REVERT_UNENROLL as the latest transition
+// (uninstall_transition_at) so the UNENROLL episode it cancels cannot be
+// reopened by a late-retried UNENROLL ack, and sets the policy_resend marker so
+// the next check-in re-sends the policy regardless of the agent's reported
+// revision or output keys (required for agents whose only outputs are
+// Logstash/Kafka, which have no Elasticsearch key to otherwise trigger a
+// resend). The agent relies on that resend to restart the components the
 // UNENROLL stopped, and policy preparation regenerates the output keys
-// handleUninstallPending cleared. Credentials are not touched here: Fleet Server
-// keeps the access key throughout the pending-uninstall state, and
+// handleUninstallPending cleared. Credentials are not touched here: Fleet
+// Server keeps the access key throughout the pending-uninstall state, and
 // handleUninstallPending never leaves a revoked output key referenced.
 //
 // The resend is forced even when the stored document is not pending: the agent
 // may have applied an UNENROLL whose state write failed (the agent retries that
-// ack separately, so this REENROLL can arrive first), and re-sending the current
-// policy is harmless for an agent that never stopped its components.
+// ack separately, so this REVERT_UNENROLL can arrive first), and re-sending the
+// current policy is harmless for an agent that never stopped its components.
 //
 // componentsStoppedInBatch is true when the same ack request also carried an
-// eligible UNENROLL (a complete unenroll-then-reenroll pair). It only matters for
-// a REENROLL without a created_at, which cannot otherwise be told apart from a
-// redelivered ack.
-func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, reenrollCreatedAt string, componentsStoppedInBatch bool) error {
-	span, ctx := apm.StartSpan(ctx, "ackReenroll", "process")
+// eligible UNENROLL (a complete unenroll-then-revert pair). It only matters for
+// a REVERT_UNENROLL without a created_at, which cannot otherwise be told apart
+// from a redelivered ack.
+func (ack *AckT) handleRevertUnenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, revertCreatedAt string, componentsStoppedInBatch bool) error {
+	span, ctx := apm.StartSpan(ctx, "ackRevertUnenroll", "process")
 	defer span.End()
 
-	// Ignore a stale replay. A REENROLL whose action was created at or before the
-	// last applied transition (uninstall_transition_at, the created_at of the last
-	// UNENROLL or REENROLL applied) belongs to an episode that was already reversed
-	// or superseded and must not clear the current one. Comparing action created_at
-	// values — not the time an ack was processed — keeps a valid REENROLL issued
-	// while the unenroll ack was still in flight.
-	if !supersedes(reenrollCreatedAt, agent.UninstallTransitionAt) {
+	// Ignore a stale replay. A REVERT_UNENROLL whose action was created at or
+	// before the last applied transition (uninstall_transition_at, the created_at
+	// of the last UNENROLL or REVERT_UNENROLL applied) belongs to an episode that
+	// was already reversed or superseded and must not clear the current one.
+	// Comparing action created_at values — not the time an ack was processed —
+	// keeps a valid REVERT_UNENROLL issued while the unenroll ack was still in
+	// flight.
+	if !supersedes(revertCreatedAt, agent.UninstallTransitionAt) {
 		zlog.Info().
-			Str("reenroll_created_at", reenrollCreatedAt).
+			Str("revert_created_at", revertCreatedAt).
 			Str("uninstall_transition_at", agent.UninstallTransitionAt).
-			Msg("ack reenroll: action does not supersede the last transition, ignoring stale replay")
+			Msg("ack revert unenroll: action does not supersede the last transition, ignoring stale replay")
 		return nil
 	}
 
-	if reenrollCreatedAt == "" && !agent.UninstallPending && !componentsStoppedInBatch {
-		zlog.Debug().Msg("ack reenroll: agent is not pending uninstall, nothing to record")
+	if revertCreatedAt == "" && !agent.UninstallPending && !componentsStoppedInBatch {
+		zlog.Debug().Msg("ack revert unenroll: agent is not pending uninstall, nothing to record")
 		return nil
 	}
 
@@ -1145,20 +1149,20 @@ func (ack *AckT) handleReenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		dl.FieldPolicyResend:          true,
 		dl.FieldUpdatedAt:             time.Now().UTC().Format(time.RFC3339),
 	}
-	if reenrollCreatedAt != "" {
-		doc[dl.FieldUninstallTransitionAt] = reenrollCreatedAt
+	if revertCreatedAt != "" {
+		doc[dl.FieldUninstallTransitionAt] = revertCreatedAt
 	}
 
 	body, err := doc.Marshal()
 	if err != nil {
-		return fmt.Errorf("handleReenroll marshal: %w", err)
+		return fmt.Errorf("handleRevertUnenroll marshal: %w", err)
 	}
 
 	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
-		return fmt.Errorf("handleReenroll update: %w", err)
+		return fmt.Errorf("handleRevertUnenroll update: %w", err)
 	}
 
-	zlog.Info().Msg("ack reenroll: agent left pending-uninstall state and resumed normal operation")
+	zlog.Info().Msg("ack revert unenroll: agent left pending-uninstall state and resumed normal operation")
 	return nil
 }
 
@@ -1236,13 +1240,14 @@ func isAgentActive(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, age
 
 // makeUpdatePolicyBody builds the painless-script update that advances the
 // agent's policy revision. When clearPolicyResend is true it also clears the
-// policy_resend marker in the same update, so a forced REENROLL resend is cleared
-// atomically with the revision change the agent just acknowledged.
+// policy_resend marker in the same update, so a forced REVERT_UNENROLL resend
+// is cleared atomically with the revision change the agent just acknowledged.
 //
 // transitionAt is the episode token (uninstall_transition_at) this ack was
 // validated against. When it is non-empty the marker is cleared only if the
-// stored token still matches, so an ack validated against an older episode cannot
-// clear the policy_resend of a newer episode that opened in the meantime.
+// stored token still matches, so an ack validated against an older episode
+// cannot clear the policy_resend of a newer episode that opened in the
+// meantime.
 func makeUpdatePolicyBody(policyID string, newRev int64, clearPolicyResend bool, transitionAt string) []byte {
 	var src bytes.Buffer
 	src.WriteString(`if (ctx._source.policy_id == params.id) {ctx._source.remove('default_api_key_history');ctx._source.`)

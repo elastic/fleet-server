@@ -31,7 +31,7 @@ func TestGetActionPreservesTimestamp(t *testing.T) {
 
 		action := model.Action{
 			ActionID:  "action-id",
-			Type:      "REENROLL",
+			Type:      "REVERT_UNENROLL",
 			Timestamp: "2026-12-09T11:00:00Z",
 		}
 		c.SetAction(action)
@@ -41,7 +41,7 @@ func TestGetActionPreservesTimestamp(t *testing.T) {
 		require.True(t, ok, "expected a cache hit for the stored action")
 		assert.Equal(t, action.ActionID, got.ActionID)
 		assert.Equal(t, action.Type, got.Type)
-		// The created_at timestamp must survive the cache so UNENROLL/REENROLL
+		// The created_at timestamp must survive the cache so UNENROLL/REVERT_UNENROLL
 		// episode-token logic behaves the same on a cache hit as a fresh lookup.
 		assert.Equal(t, action.Timestamp, got.Timestamp, "cached action must preserve its @timestamp")
 	})

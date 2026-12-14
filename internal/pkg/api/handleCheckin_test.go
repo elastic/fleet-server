@@ -210,8 +210,8 @@ func TestConvertActionData(t *testing.T) {
 		expect: Action_Data{},
 		hasErr: false,
 	}, {
-		name:   "reenroll action (no data)",
-		aType:  REENROLL,
+		name:   "revert unenroll action (no data)",
+		aType:  REVERTUNENROLL,
 		expect: Action_Data{},
 		hasErr: false,
 	}, {
@@ -383,7 +383,7 @@ func TestFilterActions(t *testing.T) {
 			Type:     "UNINSTALL",
 		}, {
 			ActionID: "7890",
-			Type:     "REENROLL",
+			Type:     "REVERT_UNENROLL",
 		}},
 		resp: []model.Action{{
 			ActionID: "1234",
@@ -399,7 +399,7 @@ func TestFilterActions(t *testing.T) {
 			Type:     "UNINSTALL",
 		}, {
 			ActionID: "7890",
-			Type:     "REENROLL",
+			Type:     "REVERT_UNENROLL",
 		}},
 	}, {
 		name: "filter POLICY_CHANGE action",
@@ -2696,9 +2696,10 @@ func TestProcessPolicyAgentTags(t *testing.T) {
 	}
 }
 
-// TestProcessPolicyResendEpisode verifies that a forced REENROLL resend carries the
-// episode in its action ID, so only an acknowledgement of that resend can clear
-// policy_resend, while a normal policy change keeps the plain revision ID.
+// TestProcessPolicyResendEpisode verifies that a forced REVERT_UNENROLL resend
+// carries the episode in its action ID, so only an acknowledgement of that
+// resend can clear policy_resend, while a normal policy change keeps the plain
+// revision ID.
 func TestProcessPolicyResendEpisode(t *testing.T) {
 	logger := testlog.SetLogger(t)
 	const transitionAt = "2026-12-09T10:00:00Z"
