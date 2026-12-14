@@ -633,7 +633,7 @@
           "format": "date-time"
         },
         "uninstall_transition_at": {
-          "description": "created_at of the last UNENROLL or REVERT_UNENROLL action applied to the agent. Monotonically increasing: Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode.",
+          "description": "created_at of the last UNENROLL or REVERT_UNENROLL action applied to the agent. Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. The comparison is not atomic with the write, so concurrent acknowledgements for the same agent can overwrite a newer value.",
           "type": "string",
           "format": "date-time"
         },
