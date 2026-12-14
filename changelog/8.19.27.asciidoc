@@ -1,0 +1,42 @@
+// begin 8.19.27 relnotes
+
+[[release-notes-8.19.27]]
+==  8.19.27
+
+Review important information about the  8.19.27 release.
+
+
+
+
+
+
+
+
+
+
+
+
+[discrete]
+[[enhancements-8.19.27]]
+=== Enhancements
+
+
+
+
+* Update Go to 1.27.4. https://github.com/elastic/fleet-server/pull/7979[#7979] https://github.com/elastic/fleet-server/pull/8247[#8247] https://github.com/elastic/fleet-server/pull/8313[#8313] https://github.com/elastic/fleet-server/pull/8395[#8395] https://github.com/elastic/fleet-server/pull/8370[#8370] https://github.com/elastic/fleet-server/pull/8397[#8397] https://github.com/elastic/fleet-server/pull/8394[#8394] https://github.com/elastic/fleet-server/pull/8396[#8396] https://github.com/elastic/fleet-server/pull/8501[#8501] https://github.com/elastic/fleet-server/issues/8385[#8385] https://github.com/elastic/fleet-server/issues/8393[#8393]
+* Switch to Go&#39;s native FIPS module in FIPS mode. https://github.com/elastic/fleet-server/pull/8471[#8471] https://github.com/elastic/fleet-server/pull/8501[#8501] https://github.com/elastic/fleet-server/issues/8457[#8457]
+
+
+
+
+[discrete]
+[[bug-fixes-8.19.27]]
+=== Bug fixes
+
+
+
+
+* Remove local metadata keys that the agent no longer sends. https://github.com/elastic/fleet-server/pull/8421[#8421] https://github.com/elastic/fleet-server/pull/8395[#8395] https://github.com/elastic/fleet-server/pull/8370[#8370] https://github.com/elastic/fleet-server/pull/8397[#8397] https://github.com/elastic/fleet-server/pull/8394[#8394] https://github.com/elastic/fleet-server/pull/8396[#8396] https://github.com/elastic/fleet-server/pull/8501[#8501] https://github.com/elastic/fleet-server/issues/8355[#8355] https://github.com/elastic/fleet-server/issues/8385[#8385] https://github.com/elastic/fleet-server/issues/8393[#8393]
+* Dispatch actions only to the Elastic Agents connected to each Fleet Server. https://github.com/elastic/fleet-server/pull/8391[#8391] https://github.com/elastic/fleet-server/pull/8395[#8395] https://github.com/elastic/fleet-server/pull/8370[#8370] https://github.com/elastic/fleet-server/pull/8397[#8397] https://github.com/elastic/fleet-server/pull/8394[#8394] https://github.com/elastic/fleet-server/pull/8396[#8396] https://github.com/elastic/fleet-server/pull/8501[#8501] https://github.com/elastic/fleet-server/issues/8290[#8290] https://github.com/elastic/fleet-server/issues/8385[#8385] https://github.com/elastic/fleet-server/issues/8393[#8393]
+
+// end 8.19.27 relnotes

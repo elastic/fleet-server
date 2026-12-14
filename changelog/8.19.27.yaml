@@ -1,0 +1,84 @@
+version: 8.19.27
+entries:
+    - kind: enhancement
+      summary: Update Go to 1.27.4
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/7979
+        - https://github.com/elastic/fleet-server/pull/8247
+        - https://github.com/elastic/fleet-server/pull/8313
+        - https://github.com/elastic/fleet-server/pull/8395
+        - https://github.com/elastic/fleet-server/pull/8370
+        - https://github.com/elastic/fleet-server/pull/8397
+        - https://github.com/elastic/fleet-server/pull/8394
+        - https://github.com/elastic/fleet-server/pull/8396
+        - https://github.com/elastic/fleet-server/pull/8501
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8385
+        - https://github.com/elastic/fleet-server/issues/8393
+      impact: ""
+      action: ""
+      timestamp: 1794821809
+      file:
+        name: 1794821809-Update-Go-to-1.27.4.yaml
+        checksum: ab9410db7692fa0147aa773ebf2fd0abe9bf7eda
+    - kind: bug-fix
+      summary: remove local metadata keys that the agent no longer sends
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8421
+        - https://github.com/elastic/fleet-server/pull/8395
+        - https://github.com/elastic/fleet-server/pull/8370
+        - https://github.com/elastic/fleet-server/pull/8397
+        - https://github.com/elastic/fleet-server/pull/8394
+        - https://github.com/elastic/fleet-server/pull/8396
+        - https://github.com/elastic/fleet-server/pull/8501
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8355
+        - https://github.com/elastic/fleet-server/issues/8385
+        - https://github.com/elastic/fleet-server/issues/8393
+      impact: ""
+      action: ""
+      timestamp: 1795455583
+      file:
+        name: 1795455583-remove-local-metadata-keys-that-the-agent-no-longer-sends.yaml
+        checksum: 8591c3f8681eb1fe5449002fa8915182cac201de
+    - kind: bug-fix
+      summary: Dispatch actions only to the Elastic Agents connected to each Fleet Server
+      description: Each Fleet Server instance dispatches an action only to the Elastic Agents that are connected to it. In large-scale environments Fleet Server uses less memory and Elastic Agents get actions with less delay.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8391
+        - https://github.com/elastic/fleet-server/pull/8395
+        - https://github.com/elastic/fleet-server/pull/8370
+        - https://github.com/elastic/fleet-server/pull/8397
+        - https://github.com/elastic/fleet-server/pull/8394
+        - https://github.com/elastic/fleet-server/pull/8396
+        - https://github.com/elastic/fleet-server/pull/8501
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8290
+        - https://github.com/elastic/fleet-server/issues/8385
+        - https://github.com/elastic/fleet-server/issues/8393
+      impact: ""
+      action: ""
+      timestamp: 1795539592
+      file:
+        name: 1795539592-dispatch-to-connected-agents.yaml
+        checksum: 0c8270f5e954f87e4222c64d0993a11f508d484f
+    - kind: enhancement
+      summary: Switch to Go's native FIPS module in FIPS mode
+      description: 'FIPS artifacts are now built with the FIPS 140-3 Go Cryptographic Module (v1.0.0) from the Go  standard library instead of Microsoft Go and OpenSSL. As a result, FIPS builds of Fleet Server  no longer use, or require, an OpenSSL FIPS provider: they start on systems that do not have one,  they ignore OpenSSL configuration such as openssl.cnf and the OPENSSL_CONF environment variable,  and they refuse to start if FIPS mode is turned off with GODEBUG=fips140=off. Before this change,FIPS builds of Fleet Server panicked on their first outgoing TLS connection  when the OpenSSL FIPS provider on the host or in the container image supported ML-KEM but  refused to import ML-KEM keys from their seed, as the Chainguard FIPS provider 3.6.0 does. '
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8471
+        - https://github.com/elastic/fleet-server/pull/8501
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8457
+      impact: ""
+      action: ""
+      timestamp: 1796984393
+      file:
+        name: 1796984393-use-go-native-fips-module-for-fips-artifacts.yaml
+        checksum: d76a11eaf3187a1a02868775d1e2f6c9365865e1
