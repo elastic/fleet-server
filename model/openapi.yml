@@ -547,6 +547,7 @@ components:
             - $ref: "#/components/schemas/actionPolicyChange"
             - $ref: "#/components/schemas/actionUpgrade"
             - $ref: "#/components/schemas/actionUnenroll"
+            - $ref: "#/components/schemas/actionRevertUnenroll"
             - $ref: "#/components/schemas/actionSettings"
             - $ref: "#/components/schemas/actionCancel"
             - $ref: "#/components/schemas/actionRequestDiagnostics"
