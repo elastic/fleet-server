@@ -175,14 +175,10 @@ func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	t.Log("Checkin reporting the current policy; no policy is sent")
 	ackToken := revertCheckinLongPoll(t, ctx, srv, agentID, key, "", policyID, rev)
 
-	unenrollTS := time.Now().UTC().Format(time.RFC3339)
-	revertTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
-
 	t.Log("Create, deliver and ack the UNENROLL action")
 	unenrollActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{agentID},
-		Timestamp:  unenrollTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
 		ActionID:   unenrollActionID,
 		Type:       string(api.UNENROLL),
@@ -196,7 +192,6 @@ func Test_Agent_Revert_Unenroll_Action_LogstashOnly(t *testing.T) {
 	revertActionID := uuid.Must(uuid.NewV4()).String()
 	CreateActionDocument(t, ctx, srv, model.Action{
 		Agents:     []string{agentID},
-		Timestamp:  revertTS,
 		Expiration: time.Now().Add(2000 * time.Hour).Format(time.RFC3339),
 		ActionID:   revertActionID,
 		Type:       string(api.REVERTUNENROLL),

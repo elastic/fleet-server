@@ -1069,7 +1069,7 @@ func TestHandleAckEvents(t *testing.T) {
 			// A batch with a fresh UNENROLL and a stale REVERT_UNENROLL retry (appearing
 			// last). The stale REVERT_UNENROLL does not supersede the episode token, so
 			// it must not win the selection or hide the UNENROLL: the agent enters
-			// pending uninstall and the token advances to the UNENROLL action's time.
+			// pending uninstall and the token advances to the UNENROLL action's _seq_no.
 			name: "stale revert retry does not hide a fresh unenroll",
 			agent: &model.Agent{
 				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
@@ -1103,10 +1103,10 @@ func TestHandleAckEvents(t *testing.T) {
 		},
 		{
 			// A capable agent that is not yet pending uninstall acks UNENROLL followed
-			// by REVERT_UNENROLL in a single request. The later REVERT_UNENROLL wins, so
-			// the agent must not be left pending uninstall. Because the agent did stop
-			// its components for the UNENROLL (a complete pair), the policy must be
-			// re-sent: the update clears pending (idempotent) and resets the policy
+			// by REVERT_UNENROLL in a single request. The newer REVERT_UNENROLL wins, so
+			// the agent must not be left pending uninstall, and the policy must be
+			// re-sent so the agent restarts the components it stopped for the
+			// UNENROLL: the update clears pending (idempotent) and resets the policy
 			// revision, without deactivating the agent.
 			name: "batch with unenroll then revert re-sends the policy and is not left pending",
 			agent: &model.Agent{
@@ -1126,7 +1126,7 @@ func TestHandleAckEvents(t *testing.T) {
 				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
 				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
-				// The completed pair clears pending (idempotent) and forces a policy
+				// The revert clears pending (idempotent) and forces a policy
 				// resend; it must not deactivate the agent.
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {

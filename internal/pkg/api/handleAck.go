@@ -1085,9 +1085,9 @@ func (ack *AckT) handleRevertUnenroll(ctx context.Context, zlog zerolog.Logger, 
 	// Ignore a stale replay. A REVERT_UNENROLL whose action is not newer than the
 	// last applied transition (uninstall_transition_seq_no) belongs to an episode
 	// that was already reversed or superseded and must not clear the current
-	// one. Comparing the action documents' _seq_no, not the time an ack was
-	// processed, keeps a valid REVERT_UNENROLL issued while the unenroll ack was
-	// still in flight.
+	// one. The action documents' _seq_no follows the order the actions were
+	// created in, so a REVERT_UNENROLL created while the unenroll ack was still
+	// in flight is applied.
 	if !supersedes(revertSeqNo, agent.UninstallTransitionSeqNo) {
 		zlog.Info().
 			Int64("revert_seq_no", revertSeqNo).
