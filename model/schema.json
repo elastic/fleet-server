@@ -633,7 +633,7 @@
           "format": "date-time"
         },
         "uninstall_transition_seq_no": {
-          "description": "_seq_no of the .fleet-actions document of the last UNENROLL or REVERT_UNENROLL action applied to the agent. Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action document has a _seq_no at or below this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. Elasticsearch assigns _seq_no in write order, so the ordering does not depend on the clocks of the Kibana instances that created the actions. The comparison is not atomic with the write, so concurrent acknowledgements for the same agent can overwrite a newer value.",
+          "description": "_seq_no of the .fleet-actions document that delivered the last UNENROLL or REVERT_UNENROLL action applied to the agent (a bulk action is split into several documents). Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action document addressed to the agent has a _seq_no at or below this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. Elasticsearch assigns _seq_no in write order, so the ordering does not depend on the clocks of the Kibana instances that created the actions. The comparison is not atomic with the write, so concurrent acknowledgements for the same agent can overwrite a newer value.",
           "type": "integer"
         },
         "unenrollment_started_at": {

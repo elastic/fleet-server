@@ -34,6 +34,8 @@ var (
 	QueryAllAgentActions = prepareFindAllAgentsActions()
 	QueryAgentActions    = prepareFindAgentActions()
 
+	QueryActionSeqNoForAgent = prepareFindActionSeqNoForAgent()
+
 	// Query for expired actions GC
 	QueryDeleteExpiredActions = prepareDeleteExpiredAction()
 	QueryFindExpiredActions   = prepareFindExpiredAction()
@@ -51,10 +53,22 @@ func prepareFindAction() *dsl.Tmpl {
 	filter := root.Query().Bool().Filter()
 	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
 	root.Size(1)
-	// Return only the fields that callers use. The _seq_no orders UNENROLL and
-	// REVERT_UNENROLL acknowledgements.
+	// Return only the fields that callers use.
 	root.Source().Includes(FieldActionID, FiledType, FieldNamespaces, FieldTraceparent)
+	tmpl.MustResolve(root)
+	return tmpl
+}
+
+func prepareFindActionSeqNoForAgent() *dsl.Tmpl {
+	tmpl := dsl.NewTmpl()
+	root := dsl.NewRoot()
+	filter := root.Query().Bool().Filter()
+	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
+	filter.Terms(FieldAgents, tmpl.Bind(FieldAgents), nil)
+	root.Size(1)
+	root.Source().Includes(FieldActionID)
 	root.Param(seqNoPrimaryTerm, true)
+	root.Sort().SortOrder(FieldSeqNo, dsl.SortAscend)
 	tmpl.MustResolve(root)
 	return tmpl
 }
@@ -159,6 +173,31 @@ func FindActionForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID strin
 	}
 	actions, err := hitsToActions(res.Hits)
 	return actions, err
+}
+
+// FindActionSeqNoForAgent returns the _seq_no of the document of the action with the given action
+// ID that is addressed to the agent, which is the document the agent received through the check-in
+// cursor. An action ID can be shared by several action documents (the batches of a bulk action),
+// each with its own _seq_no, so it must be the document addressed to the agent rather than any
+// document of the action. If several documents address the agent, the lowest _seq_no is returned.
+// It returns ErrNotFound if no document of the action addresses the agent.
+func FindActionSeqNoForAgent(ctx context.Context, bulker bulk.Bulk, id, agentID string, opts ...Option) (int64, error) {
+	o := newOption(FleetActions, opts...)
+	query, err := QueryActionSeqNoForAgent.Render(map[string]any{
+		FieldActionID: id,
+		FieldAgents:   []string{agentID},
+	})
+	if err != nil {
+		return 0, err
+	}
+	res, err := findActionsHits(ctx, bulker, o.indexName, query, nil)
+	if err != nil {
+		return 0, err
+	}
+	if res == nil || len(res.Hits) == 0 {
+		return 0, ErrNotFound
+	}
+	return res.Hits[0].SeqNo, nil
 }
 
 func FindAgentActions(ctx context.Context, bulker bulk.Bulk, minSeqNo, maxSeqNo sqn.SeqNo, agentID string) ([]model.Action, error) {

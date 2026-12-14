@@ -12,40 +12,10 @@ import (
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
-	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestGetActionPreservesSeqNo(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := config.Cache{
-			NumCounters: 100,
-			MaxCost:     100000,
-			ActionTTL:   5 * time.Minute,
-		}
-		c, err := New(cfg)
-		require.NoError(t, err)
-		defer c.cache.Close() // stop ristretto background goroutines before bubble exits
-
-		action := model.Action{
-			ESDocument: model.ESDocument{SeqNo: 42},
-			ActionID:   "action-id",
-			Type:       "REVERT_UNENROLL",
-		}
-		c.SetAction(action)
-		synctest.Wait()
-
-		got, ok := c.GetAction(action.ActionID)
-		require.True(t, ok, "expected a cache hit for the stored action")
-		assert.Equal(t, action.ActionID, got.ActionID)
-		assert.Equal(t, action.Type, got.Type)
-		// The _seq_no orders UNENROLL and REVERT_UNENROLL acks, so it must survive
-		// the cache to behave the same on a cache hit as on a fresh lookup.
-		assert.Equal(t, action.SeqNo, got.SeqNo, "cached action must preserve its _seq_no")
-	})
-}
 
 func TestValidAPIKeyDisabledKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

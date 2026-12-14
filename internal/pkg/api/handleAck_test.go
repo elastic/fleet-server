@@ -203,6 +203,9 @@ type searchRequestFilter struct {
 	Term struct {
 		ActionID string `json:"action_id"`
 	} `json:"term"`
+	Terms struct {
+		Agents []string `json:"agents"`
+	} `json:"terms"`
 }
 
 type searchRequest struct {
@@ -227,13 +230,41 @@ func matchAction(tb testing.TB, actionID string) func(body []byte) bool {
 	}
 }
 
+// matchActionLookup matches the search for the action with the given ID: the
+// lookup of any of its documents when forAgent is false, or the lookup of its
+// document addressed to an agent when forAgent is true.
+func matchActionLookup(tb testing.TB, actionID string, forAgent bool) func(body []byte) bool {
+	return func(body []byte) bool {
+		tb.Helper()
+		var req searchRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			tb.Fatal(err)
+		}
+		filters := req.Query.Bool.Filter
+		if len(filters) == 0 || filters[0].Term.ActionID != actionID {
+			return false
+		}
+		addressed := len(filters) > 1 && len(filters[1].Terms.Agents) > 0
+		return addressed == forAgent
+	}
+}
+
 // expectAction serves the action with the given ID and type from the action
-// lookup, with the given document _seq_no.
+// lookup and, for UNENROLL and REVERT_UNENROLL, the given _seq_no from the
+// lookup of the action's document addressed to the agent. Like FindAction, the
+// action lookup returns no _seq_no, so a test fails if the transitions are
+// ordered by it.
 func expectAction(t *testing.T, m *ftesting.MockBulk, actionID, actionType string, seqNo int64) {
 	t.Helper()
 	src := fmt.Sprintf(`{"action_id":%q,"type":%q}`, actionID, actionType)
-	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, actionID)), mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{SeqNo: seqNo, Source: []byte(src)}},
+	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, actionID, false)), mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{Source: []byte(src)}},
+	}, nil)
+	if actionType != TypeUnenroll && actionType != TypeRevertUnenroll {
+		return
+	}
+	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, actionID, true)), mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{SeqNo: seqNo, Source: []byte(fmt.Sprintf(`{"action_id":%q}`, actionID))}},
 	}, nil)
 }
 
@@ -717,7 +748,7 @@ func TestHandleAckEvents(t *testing.T) {
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
 				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "REVERT_UNENROLL", 11)
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", 12)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", 0)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
@@ -789,6 +820,34 @@ func TestHandleAckEvents(t *testing.T) {
 				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale revert must not touch the agent document.
+				return m
+			},
+		},
+		{
+			// The UNENROLL action exists, but none of its documents (the batches of a
+			// bulk action) addresses this agent, so there is no _seq_no to order it
+			// by. The ack is not found, as for an unknown action, and neither the
+			// action result nor the agent document is written.
+			name: "unenroll with no action document addressed to the agent is not found",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"
+			    }`),
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusNotFound)}),
+			err: &HTTPError{Status: http.StatusNotFound},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", false)), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`)}},
+				}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", true)), mock.Anything).Return(&es.ResultT{}, nil)
+				// No Create or Update mock: nothing may be written.
 				return m
 			},
 		},

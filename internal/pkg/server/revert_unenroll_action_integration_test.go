@@ -322,15 +322,16 @@ func AssertAgentUnenrollReverted(t *testing.T, ctx context.Context, srv *tserver
 
 // AssertAgentUninstallTransitionSeqNo asserts that the agent's episode token
 // (uninstall_transition_seq_no) equals the _seq_no of the given action's
-// document, confirming the acknowledged UNENROLL/REVERT_UNENROLL was recorded.
+// document addressed to the agent, confirming the acknowledged
+// UNENROLL/REVERT_UNENROLL was recorded.
 func AssertAgentUninstallTransitionSeqNo(t *testing.T, ctx context.Context, srv *tserver, agentID, actionID string) {
 	t.Helper()
 
-	action, err := dl.FindAction(ctx, srv.bulker, actionID)
+	seqNo, err := dl.FindActionSeqNoForAgent(ctx, srv.bulker, actionID, agentID)
 	require.NoError(t, err)
 	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	require.Equal(t, action.SeqNo, agent.UninstallTransitionSeqNo,
+	require.Equal(t, seqNo, agent.UninstallTransitionSeqNo,
 		"expected uninstall_transition_seq_no to record the acknowledged action's _seq_no")
 }
 

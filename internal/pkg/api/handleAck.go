@@ -321,6 +321,28 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 			}
 			ack.cache.SetAction(action)
 		}
+		// UNENROLL and REVERT_UNENROLL are ordered by the _seq_no of the action
+		// document addressed to this agent. A bulk action is split into several
+		// documents sharing the action ID, so neither the cache nor FindAction,
+		// which return any document of the action, can provide it.
+		if action.Type == TypeUnenroll || action.Type == TypeRevertUnenroll {
+			seqNo, err := dl.FindActionSeqNoForAgent(vCtx, ack.bulk, event.ActionId, agent.Id)
+			if errors.Is(err, dl.ErrNotFound) {
+				log.Error().Msg("no matching action addressed to the agent")
+				setResult(n, http.StatusNotFound)
+				vSpan.End()
+				span.End()
+				continue
+			}
+			if err != nil {
+				log.Error().Err(err).Msg("find action _seq_no for agent")
+				setError(n, err)
+				vSpan.End()
+				span.End()
+				continue
+			}
+			action.SeqNo = seqNo
+		}
 		vSpan.End()
 
 		if err := ack.handleActionResult(ctx, zlog, agent, action, ev); err != nil {

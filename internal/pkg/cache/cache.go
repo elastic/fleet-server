@@ -63,7 +63,6 @@ type CacheT struct {
 type actionCache struct {
 	actionID   string
 	actionType string
-	seqNo      int64
 }
 
 // New creates a new cache.
@@ -108,9 +107,8 @@ func (c *CacheT) Reconfigure(cfg config.Cache) error {
 
 // SetAction sets an action in the cache.
 //
-// This will only cache the action ID, action Type and the document's _seq_no.
-// So `GetAction` will only return a `model.Action` with `ActionId`, `Type` and
-// `SeqNo` set.
+// This will only cache the action ID and action Type. So `GetAction` will only
+// return a `model.Action` with `ActionId` and `Type` set.
 func (c *CacheT) SetAction(action model.Action) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -119,7 +117,6 @@ func (c *CacheT) SetAction(action model.Action) {
 	v := actionCache{
 		actionID:   action.ActionID,
 		actionType: action.Type,
-		seqNo:      action.SeqNo,
 	}
 	cost := len(action.ActionID) + len(action.Type)
 	ttl := c.cfg.ActionTTL
@@ -133,10 +130,8 @@ func (c *CacheT) SetAction(action model.Action) {
 
 // GetAction returns an action from the cache.
 //
-// This will only return a `model.Action` with the action ID, action Type and
-// the document's _seq_no set, because `SetAction` only caches those fields. The
-// _seq_no is preserved so the ordering of UNENROLL and REVERT_UNENROLL acks
-// behaves the same on a cache hit as on a fresh Elasticsearch lookup.
+// This will only return a `model.Action` with the action ID and action Type set.
+// This is because `SetAction` So `GetAction` will only cache the action ID and action Type.
 func (c *CacheT) GetAction(id string) (model.Action, bool) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -150,9 +145,8 @@ func (c *CacheT) GetAction(id string) (model.Action, bool) {
 			return model.Action{}, false
 		}
 		return model.Action{
-			ESDocument: model.ESDocument{SeqNo: action.seqNo},
-			ActionID:   action.actionID,
-			Type:       action.actionType,
+			ActionID: action.actionID,
+			Type:     action.actionType,
 		}, ok
 	}
 
