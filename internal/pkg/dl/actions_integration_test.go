@@ -77,6 +77,7 @@ func TestFindActionIntegration(t *testing.T) {
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
 			Traceparent: "00-trace-span-01",
+			Timestamp:   "2026-12-09T10:00:00Z",
 			Agents:      []string{"agent-1"},
 			Data:        payload,
 			Signed:      signed,
@@ -114,6 +115,7 @@ func TestFindActionIntegration(t *testing.T) {
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
 			Traceparent: "00-trace-span-01",
+			Timestamp:   "2026-12-09T10:00:00Z",
 		}
 		assert.Equal(t, want, action)
 	})

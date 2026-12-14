@@ -51,6 +51,21 @@ func (b *fakeActionSearchBulk) Search(_ context.Context, _ string, query []byte,
 	return res, nil
 }
 
+func TestFindActionQuerySource(t *testing.T) {
+	query, err := QueryAction.RenderOne(FieldActionID, "action-1")
+	require.NoError(t, err)
+
+	var got struct {
+		Source struct {
+			Includes []string `json:"includes"`
+		} `json:"_source"`
+	}
+	require.NoError(t, json.Unmarshal(query, &got))
+	// The ack handler orders UNENROLL and REVERT_UNENROLL by the action's
+	// created_at, so FindAction must return it.
+	assert.Contains(t, got.Source.Includes, FieldTimestamp)
+}
+
 func TestFindAction(t *testing.T) {
 	bulker := &fakeActionSearchBulk{
 		hits: map[string][]es.HitT{

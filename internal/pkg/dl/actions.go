@@ -24,6 +24,7 @@ const (
 	FieldExpiration  = "expiration"
 	FieldSize        = "size"
 	FieldTraceparent = "traceparent"
+	FieldTimestamp   = "@timestamp"
 
 	maxAgentActionsFetchSize = 100
 )
@@ -51,8 +52,9 @@ func prepareFindAction() *dsl.Tmpl {
 	filter := root.Query().Bool().Filter()
 	filter.Term(FieldActionID, tmpl.Bind(FieldActionID), nil)
 	root.Size(1)
-	// Return only the fields that callers use.
-	root.Source().Includes(FieldActionID, FiledType, FieldNamespaces, FieldTraceparent)
+	// Return only the fields that callers use. @timestamp is the action's
+	// created_at, which orders UNENROLL and REVERT_UNENROLL acknowledgements.
+	root.Source().Includes(FieldActionID, FiledType, FieldNamespaces, FieldTraceparent, FieldTimestamp)
 	tmpl.MustResolve(root)
 	return tmpl
 }
