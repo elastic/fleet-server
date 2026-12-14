@@ -2112,16 +2112,19 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
 	const policyID = "policy1"
 	tests := []struct {
-		name       string
-		token      int64
-		rev        int64
-		wantUpdate bool
+		name                  string
+		token                 int64
+		rev                   int64
+		ignoreCheckinPolicyID bool
+		wantUpdate            bool
 	}{
 		// The revision reset by a REVERT_UNENROLL must not be restored by an ack
 		// before the agent reports the re-sent policy at check-in.
 		{name: "ignored after a revert reset the revision", token: 11, rev: 0, wantUpdate: false},
 		{name: "applied for an agent that never unenrolled", token: 0, rev: 0, wantUpdate: true},
 		{name: "applied once the agent reported a revision", token: 11, rev: 1, wantUpdate: true},
+		// The check-in records no revision, so only the ack can stop the resend.
+		{name: "applied after a revert with ignore_checkin_policy_id", token: 11, rev: 0, ignoreCheckinPolicyID: true, wantUpdate: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2129,7 +2132,8 @@ func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
 			if tc.wantUpdate {
 				bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 			}
-			ack := &AckT{bulk: bulker}
+			cfg := &config.Server{Features: config.FeatureFlags{IgnoreCheckinPolicyID: tc.ignoreCheckinPolicyID}}
+			ack := &AckT{cfg: cfg, bulk: bulker}
 			agent := &model.Agent{
 				Id:                       "agent-id",
 				PolicyID:                 policyID,

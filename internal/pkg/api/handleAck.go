@@ -566,8 +566,10 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 	// policy ack is either a delayed retry from before the unenroll or the ack of
 	// the re-sent policy. Applying a delayed retry would restore the revision and
 	// stop the resend before the agent got the policy, so both are ignored: the
-	// check-in records the revision once the agent reports it.
-	if agent.UninstallTransitionSeqNo != 0 && agent.PolicyRevisionIdx == policy.RevisionForce {
+	// check-in records the revision once the agent reports it. With
+	// ignore_checkin_policy_id set the check-in never records it, so the acks
+	// must be applied or the policy would be re-sent on every check-in.
+	if agent.UninstallTransitionSeqNo != 0 && agent.PolicyRevisionIdx == policy.RevisionForce && !ack.cfg.Features.IgnoreCheckinPolicyID {
 		zlog.Info().Strs("actionIds", actionIds).Msg("ack policy: ignoring policy ack until the agent reports the policy re-sent after a revert unenroll")
 		return nil
 	}
@@ -1092,9 +1094,13 @@ func supersedes(seqNo, token int64) bool {
 // Once the agent stores the policy it reports its revision, which the check-in
 // records, and the resend stops. Until then policy acks are ignored (see
 // handlePolicyChange), so a delayed retry of a policy ack from before the
-// unenroll cannot restore the revision. Credentials are not touched here: Fleet
-// Server keeps the access key throughout the pending-uninstall state, and
-// handleUninstallPending never leaves a revoked output key referenced.
+// unenroll cannot restore the revision. With ignore_checkin_policy_id set the
+// check-in records no revision, so policy acks are not ignored and the ack of
+// the re-sent policy stops the resend instead.
+//
+// Credentials are not touched here: Fleet Server keeps the access key
+// throughout the pending-uninstall state, and handleUninstallPending never
+// leaves a revoked output key referenced.
 //
 // The resend is forced even when the stored document is not pending: the agent
 // may have applied an UNENROLL whose state write failed (the agent retries that
