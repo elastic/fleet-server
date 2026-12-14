@@ -1063,8 +1063,11 @@ func revertUnenrollWinsBatch(reverts, unenrolls *transitionAcks, token string) b
 	if !unenrolls.eligible(token) {
 		return true
 	}
-	if reverts.createdAt != unenrolls.createdAt {
-		return !beforeRFC3339(reverts.createdAt, unenrolls.createdAt)
+	if beforeRFC3339(unenrolls.createdAt, reverts.createdAt) {
+		return true
+	}
+	if beforeRFC3339(reverts.createdAt, unenrolls.createdAt) {
+		return false
 	}
 	return reverts.newestIdx > unenrolls.newestIdx
 }

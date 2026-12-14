@@ -75,6 +75,7 @@ func TestRevertUnenrollWinsBatch(t *testing.T) {
 		{name: "newer unenroll wins regardless of request order", token: token, revert: []ack{{1, earlier}}, unenroll: []ack{{0, later}}, want: false},
 		{name: "equal timestamps fall back to request order (revert last)", token: token, revert: []ack{{1, earlier}}, unenroll: []ack{{0, earlier}}, want: true},
 		{name: "missing timestamps fall back to request order (unenroll last)", revert: []ack{{0, ""}}, unenroll: []ack{{1, ""}}, want: false},
+		{name: "same instant in different formats falls back to request order", token: token, revert: []ack{{0, earlier}}, unenroll: []ack{{1, "2026-12-09T10:00:00.000Z"}}, want: false},
 		{name: "tie uses the position of the newest action, not of an older one", token: token, revert: []ack{{0, later}, {2, earlier}}, unenroll: []ack{{1, later}}, want: false},
 	}
 	for _, tc := range tests {
