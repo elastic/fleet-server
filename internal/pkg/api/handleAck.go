@@ -299,6 +299,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		// Find matching action by action ID
 		vSpan, vCtx := apm.StartSpan(ctx, "ackAction", "validate")
 		action, ok := ack.cache.GetAction(event.ActionId)
+		fromCache := ok
 		if !ok {
 			// Find action by ID
 			actions, err := dl.FindAction(vCtx, ack.bulk, event.ActionId)
@@ -322,6 +323,15 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 			ack.cache.SetAction(action)
 		}
 		vSpan.End()
+
+		if action.Type == TypeUnenroll || action.Type == TypeRevertUnenroll {
+			log.Info().
+				Str("action_type", action.Type).
+				Str("action_created_at", action.Timestamp).
+				Bool("from_cache", fromCache).
+				Str("uninstall_transition_at", agent.UninstallTransitionAt).
+				Msg("ack transition action resolved")
+		}
 
 		if err := ack.handleActionResult(ctx, zlog, agent, action, ev); err != nil {
 			setError(n, err)

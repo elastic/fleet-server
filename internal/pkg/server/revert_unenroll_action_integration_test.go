@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,7 +78,9 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	require.Equal(t, unenrollActionID, gotUnenrollID, "expected to receive the created UNENROLL action")
 
 	t.Log("Ack the UNENROLL action; the agent enters the pending-uninstall state")
+	logActionDocument(t, ctx, srv, unenrollActionID)
 	AgentAck(t, ctx, srv, gotUnenrollID, resp.Item.Id, resp.Item.AccessApiKey)
+	logAgentDocument(t, ctx, srv, resp.Item.Id)
 	AssertAgentPendingUninstall(t, ctx, srv, resp.Item.Id)
 	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, unenrollTS)
 
@@ -97,7 +101,9 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	require.Equal(t, revertActionID, gotRevertID, "expected to receive the created REVERT_UNENROLL action")
 
 	t.Log("Ack the REVERT_UNENROLL action; Fleet Server clears the pending-uninstall state")
+	logActionDocument(t, ctx, srv, revertActionID)
 	AgentAck(t, ctx, srv, gotRevertID, resp.Item.Id, resp.Item.AccessApiKey)
+	logAgentDocument(t, ctx, srv, resp.Item.Id)
 	AssertAgentUnenrollReverted(t, ctx, srv, resp.Item.Id)
 	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, revertTS)
 
@@ -291,6 +297,54 @@ func defaultOutputAPIKeyID(t *testing.T, ctx context.Context, srv *tserver, agen
 		return out.APIKeyID
 	}
 	return ""
+}
+
+// logActionDocument logs the action document as a search returns it (the raw
+// _source and the decoded dl.FindAction result) to diagnose a missing
+// created_at when the action is acknowledged.
+func logActionDocument(t *testing.T, ctx context.Context, srv *tserver, actionID string) {
+	t.Helper()
+
+	cli := srv.bulker.Client()
+	res, err := cli.Search(
+		cli.Search.WithContext(ctx),
+		cli.Search.WithIndex(dl.FleetActions),
+		cli.Search.WithBody(strings.NewReader(fmt.Sprintf(`{"query":{"term":{"action_id":%q}}}`, actionID))),
+	)
+	if err != nil {
+		t.Logf("diagnostics: search for action %s failed: %v", actionID, err)
+	} else {
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Logf("diagnostics: %s search for action %s: status=%s body=%s", dl.FleetActions, actionID, res.Status(), body)
+	}
+
+	actions, err := dl.FindAction(ctx, srv.bulker, actionID)
+	if err != nil {
+		t.Logf("diagnostics: dl.FindAction(%s) failed: %v", actionID, err)
+		return
+	}
+	for i, a := range actions {
+		t.Logf("diagnostics: dl.FindAction(%s)[%d]: id=%s type=%s @timestamp=%q", actionID, i, a.Id, a.Type, a.Timestamp)
+	}
+	if len(actions) == 0 {
+		t.Logf("diagnostics: dl.FindAction(%s) found no action", actionID)
+	}
+}
+
+// logAgentDocument logs the raw agent document to diagnose its pending-uninstall
+// and episode-token fields after an acknowledgement.
+func logAgentDocument(t *testing.T, ctx context.Context, srv *tserver, agentID string) {
+	t.Helper()
+
+	res, err := srv.bulker.Client().Get(dl.FleetAgents, agentID)
+	if err != nil {
+		t.Logf("diagnostics: get agent %s failed: %v", agentID, err)
+		return
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	t.Logf("diagnostics: agent document %s: status=%s body=%s", agentID, res.Status(), body)
 }
 
 // AssertAgentUnenrollReverted reads the agent document and asserts it has left
