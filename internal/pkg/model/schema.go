@@ -249,8 +249,8 @@ type Agent struct {
 	// Date/time set by Fleet Server (server time) when the agent entered the pending-uninstall state (uninstall_pending flipped to true). Cleared when uninstall_pending is cleared (on the UNINSTALL acknowledgement or on re-enrollment).
 	UninstallPendingSince string `json:"uninstall_pending_since,omitempty"`
 
-	// created_at of the last UNENROLL or REVERT_UNENROLL action applied to the agent. Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action was created at or before this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. The comparison is not atomic with the write, so concurrent acknowledgements for the same agent can overwrite a newer value.
-	UninstallTransitionAt string `json:"uninstall_transition_at,omitempty"`
+	// _seq_no of the .fleet-actions document of the last UNENROLL or REVERT_UNENROLL action applied to the agent. Fleet Server ignores an UNENROLL or REVERT_UNENROLL acknowledgement whose action document has a _seq_no at or below this value, so a stale or replayed acknowledgement cannot flip the pending-uninstall state of a newer episode. Ordering by _seq_no rather than by the action's @timestamp makes it independent of the clocks of the Kibana instances that created the actions. The comparison is not atomic with the write, so concurrent acknowledgements for the same agent can overwrite a newer value.
+	UninstallTransitionSeqNo int64 `json:"uninstall_transition_seq_no,omitempty"`
 
 	// Date/time the Elastic Agent completed a remote UNINSTALL, set by Fleet Server (using server time) when the UNINSTALL action is acknowledged. Distinguishes an uninstalled agent from a plain unenrolled one.
 	UninstalledAt string `json:"uninstalled_at,omitempty"`

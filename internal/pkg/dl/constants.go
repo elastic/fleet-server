@@ -61,13 +61,14 @@ const (
 	FieldUnenrolledAt          = "unenrolled_at"
 	FieldUninstallPending      = "uninstall_pending"
 	FieldUninstallPendingSince = "uninstall_pending_since"
-	FieldUninstallTransitionAt = "uninstall_transition_at"
 	FieldUpgradedAt            = "upgraded_at"
 	FieldUpgradeStartedAt      = "upgrade_started_at"
 	FieldUpgradeDetails        = "upgrade_details"
 	FieldUpgradeAttempts       = "upgrade_attempts"
 	FieldUpgradeInfo           = "upgrade"
 	FieldAvailableRollbacks    = "rollbacks"
+
+	FieldUninstallTransitionSeqNo = "uninstall_transition_seq_no"
 
 	FieldAuditUnenrolledTime   = "audit_unenrolled_time"
 	FieldAuditUnenrolledReason = "audit_unenrolled_reason"

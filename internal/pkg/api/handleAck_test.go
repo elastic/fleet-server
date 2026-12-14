@@ -47,37 +47,30 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 }
 
 func TestRevertUnenrollWinsBatch(t *testing.T) {
-	const token, stale, earlier, later = "2026-12-09T09:00:00Z", "2026-12-09T08:00:00Z", "2026-12-09T10:00:00Z", "2026-12-09T11:00:00Z"
-	// ack is an acknowledged action: its request position and created_at.
-	type ack struct {
-		idx       int
-		createdAt string
-	}
+	const token, stale, earlier, later = 9, 8, 10, 11
 	tests := []struct {
 		name             string
-		token            string
-		revert, unenroll []ack
+		token            int64
+		revert, unenroll []int64 // _seq_no of the acknowledged actions
 		want             bool
 	}{
-		{name: "no revert", token: token, unenroll: []ack{{0, earlier}}, want: false},
-		{name: "stale revert is not eligible", token: token, revert: []ack{{1, stale}}, unenroll: []ack{{0, earlier}}, want: false},
-		{name: "only revert eligible", token: token, revert: []ack{{0, earlier}}, unenroll: []ack{{1, stale}}, want: true},
-		{name: "no unenroll", token: token, revert: []ack{{0, earlier}}, want: true},
-		{name: "newer revert wins regardless of request order", token: token, revert: []ack{{0, later}}, unenroll: []ack{{1, earlier}}, want: true},
-		{name: "newer unenroll wins regardless of request order", token: token, revert: []ack{{1, earlier}}, unenroll: []ack{{0, later}}, want: false},
-		{name: "equal timestamps fall back to request order (revert last)", token: token, revert: []ack{{1, earlier}}, unenroll: []ack{{0, earlier}}, want: true},
-		{name: "missing timestamps fall back to request order (unenroll last)", revert: []ack{{0, ""}}, unenroll: []ack{{1, ""}}, want: false},
-		{name: "same instant in different formats falls back to request order", token: token, revert: []ack{{0, earlier}}, unenroll: []ack{{1, "2026-12-09T10:00:00.000Z"}}, want: false},
-		{name: "tie uses the position of the newest action, not of an older one", token: token, revert: []ack{{0, later}, {2, earlier}}, unenroll: []ack{{1, later}}, want: false},
+		{name: "no revert", token: token, unenroll: []int64{earlier}, want: false},
+		{name: "stale revert is not eligible", token: token, revert: []int64{stale}, unenroll: []int64{earlier}, want: false},
+		{name: "only revert eligible", token: token, revert: []int64{earlier}, unenroll: []int64{stale}, want: true},
+		{name: "no unenroll", token: token, revert: []int64{earlier}, want: true},
+		{name: "newer revert wins", token: token, revert: []int64{later}, unenroll: []int64{earlier}, want: true},
+		{name: "newer unenroll wins", token: token, revert: []int64{earlier}, unenroll: []int64{later}, want: false},
+		{name: "the newest revert decides", token: token, revert: []int64{later, stale}, unenroll: []int64{earlier}, want: true},
+		{name: "no token recorded", revert: []int64{later}, unenroll: []int64{earlier}, want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var reverts, unenrolls transitionAcks
-			for _, a := range tc.revert {
-				reverts.add(a.idx, a.createdAt)
+			for i, seqNo := range tc.revert {
+				reverts.add(i, seqNo)
 			}
-			for _, a := range tc.unenroll {
-				unenrolls.add(a.idx, a.createdAt)
+			for i, seqNo := range tc.unenroll {
+				unenrolls.add(len(tc.revert)+i, seqNo)
 			}
 			assert.Equal(t, tc.want, revertUnenrollWinsBatch(&reverts, &unenrolls, tc.token))
 		})
@@ -85,27 +78,20 @@ func TestRevertUnenrollWinsBatch(t *testing.T) {
 }
 
 func TestSupersedes(t *testing.T) {
-	const token = "2026-12-09T10:00:00Z"
 	tests := []struct {
-		name      string
-		createdAt string
-		token     string
-		want      bool
+		name         string
+		seqNo, token int64
+		want         bool
 	}{
-		{name: "no token", createdAt: "2026-12-09T09:00:00Z", want: true},
-		{name: "no token and no created_at", want: true},
-		{name: "newer action", createdAt: "2026-12-09T11:00:00Z", token: token, want: true},
-		{name: "newer action with fractional seconds", createdAt: "2026-12-09T10:00:00.001Z", token: token, want: true},
-		{name: "same instant", createdAt: token, token: token, want: false},
-		{name: "same instant in a different format", createdAt: "2026-12-09T11:00:00+01:00", token: token, want: false},
-		{name: "older action", createdAt: "2026-12-09T09:00:00Z", token: token, want: false},
-		{name: "missing created_at", token: token, want: false},
-		{name: "unparseable created_at", createdAt: "not-a-time", token: token, want: false},
-		{name: "unparseable token", createdAt: "2026-12-09T11:00:00Z", token: "not-a-time", want: true},
+		{name: "no token recorded", seqNo: 5, want: true},
+		{name: "no token recorded, first action document", seqNo: 0, want: true},
+		{name: "newer action", seqNo: 11, token: 10, want: true},
+		{name: "same action", seqNo: 10, token: 10, want: false},
+		{name: "older action", seqNo: 9, token: 10, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, supersedes(tc.createdAt, tc.token))
+			assert.Equal(t, tc.want, supersedes(tc.seqNo, tc.token))
 		})
 	}
 }
@@ -242,16 +228,12 @@ func matchAction(tb testing.TB, actionID string) func(body []byte) bool {
 }
 
 // expectAction serves the action with the given ID and type from the action
-// lookup, with its created_at (@timestamp) when createdAt is non-empty.
-func expectAction(t *testing.T, m *ftesting.MockBulk, actionID, actionType, createdAt string) {
+// lookup, with the given document _seq_no.
+func expectAction(t *testing.T, m *ftesting.MockBulk, actionID, actionType string, seqNo int64) {
 	t.Helper()
-	src := fmt.Sprintf(`{"action_id":%q,"type":%q`, actionID, actionType)
-	if createdAt != "" {
-		src += fmt.Sprintf(`,"@timestamp":%q`, createdAt)
-	}
-	src += "}"
+	src := fmt.Sprintf(`{"action_id":%q,"type":%q}`, actionID, actionType)
 	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, actionID)), mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{Source: []byte(src)}},
+		Hits: []es.HitT{{SeqNo: seqNo, Source: []byte(src)}},
 	}, nil)
 }
 
@@ -501,8 +483,50 @@ func TestHandleAckEvents(t *testing.T) {
 							!strings.Contains(s, `"active"`) &&
 							strings.Contains(s, `"api_key":""`) &&
 							strings.Contains(s, `"api_key_id":""`) &&
-							strings.Contains(s, `"permissions_hash":"oldhash"`)
+							strings.Contains(s, `"permissions_hash":"oldhash"`) &&
+							// The cleared key is recorded so a retry can still revoke it.
+							strings.Contains(s, `"to_retire_api_key_ids":[{"id":"es-output-key-id","output_type":"elasticsearch"`)
 					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The UNENROLL state write landed but its response was lost, so the keys
+			// the write recorded were never revoked. The agent's retry of that
+			// UNENROLL finds it already applied (its _seq_no equals the token while
+			// the agent is pending) and revokes the recorded keys and deletes their
+			// secrets. The agent document is not written again; an unexpected Update
+			// call fails the test.
+			name: "retry of the applied unenroll revokes the recorded output keys",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         true,
+				UninstallTransitionSeqNo: 10,
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+						ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{{
+							ID:         "es-output-key-id",
+							SecretID:   "es-output-secret-id",
+							OutputType: policy.OutputTypeElasticsearch,
+						}},
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`), // the applied UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 10)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("APIKeyInvalidate", mock.Anything, []string{"es-output-key-id"}).Return(nil).Once()
+				m.On("DeleteSecret", mock.Anything, "es-output-secret-id").Return(nil).Once()
 				return m
 			},
 		},
@@ -534,7 +558,7 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", "")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 10)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
 				// No APIKeyInvalidate mock: nothing may be revoked when the write fails.
@@ -656,7 +680,7 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The update clears the pending-uninstall state without deactivating
 				// the agent. uninstall_pending_since is explicitly nulled.
@@ -692,8 +716,8 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", "")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "REVERT_UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", 12)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
@@ -706,37 +730,11 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
-			// A REVERT_UNENROLL without a created_at for an agent that is not pending
-			// uninstall cannot be told apart from a redelivered ack, so it is a
-			// no-op: no Update must happen. An unexpected Update call would fail the
-			// test.
-			name: "revert without created_at for a non-pending agent is a no-op",
-			agent: &model.Agent{
-				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:            &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:   "access-key-id",
-				UninstallPending: false,
-			},
-			events: []AckRequest_Events_Item{{
-				json.RawMessage(`{
-				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
-			    }`), // a REVERT_UNENROLL action
-			}},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "")
-				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
-				// No Update mock: a no-op revert must not touch the agent document.
-				return m
-			},
-		},
-		{
 			// The opening UNENROLL's state write failed, so the agent is still
 			// non-pending in Elasticsearch, but the agent applied the UNENROLL and
 			// stopped its components; it retries that ack separately, so the
 			// REVERT_UNENROLL arrives first. The REVERT_UNENROLL must force a policy
-			// resend so the agent restarts its components, and record its created_at as
+			// resend so the agent restarts its components, and record its _seq_no as
 			// the episode token so the late-retried UNENROLL cannot reopen the episode.
 			name: "revert for a non-pending agent forces a resend and records the episode token",
 			agent: &model.Agent{
@@ -753,12 +751,12 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
-						return strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
+						return strings.Contains(s, `"uninstall_transition_seq_no":11`) &&
 							strings.Contains(s, `"policy_revision_idx":0`) &&
 							strings.Contains(s, `"uninstall_pending":false`)
 					}), mock.Anything).Return(nil).Once()
@@ -777,18 +775,18 @@ func TestHandleAckEvents(t *testing.T) {
 				AccessAPIKeyID:        "access-key-id",
 				UninstallPending:      true,
 				UninstallPendingSince: "2026-12-09T10:00:00Z",
-				// Episode token: the opening UNENROLL action's created_at.
-				UninstallTransitionAt: "2026-12-09T10:00:00Z",
+				// Episode token: the opening UNENROLL action's _seq_no.
+				UninstallTransitionSeqNo: 10,
 			},
 			events: []AckRequest_Events_Item{{
 				json.RawMessage(`{
 				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
-			    }`), // a stale REVERT_UNENROLL action created before the current episode
+			    }`), // a stale REVERT_UNENROLL action older than the current episode
 			}},
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T09:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale revert must not touch the agent document.
 				return m
@@ -802,22 +800,22 @@ func TestHandleAckEvents(t *testing.T) {
 			// ignored. No Update must run; an unexpected Update call fails the test.
 			name: "stale unenroll replay after revert is ignored",
 			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:        "access-key-id",
-				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
-				UninstallPending:      false,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z", // set by the prior REVERT_UNENROLL
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // set by the prior REVERT_UNENROLL
 			},
 			events: []AckRequest_Events_Item{{
 				json.RawMessage(`{
 				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
-			    }`), // a stale UNENROLL action created before the last transition
+			    }`), // a stale UNENROLL action older than the last transition
 			}},
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", "2026-12-09T09:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a stale unenroll replay must not touch the agent.
 				return m
@@ -831,21 +829,21 @@ func TestHandleAckEvents(t *testing.T) {
 			// the reactivated agent. No Update or API key invalidation must run.
 			name: "stale unenroll replay after revert is ignored when the agent no longer advertises uninstallable",
 			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:        "access-key-id",
-				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":false}}}`),
-				UninstallTransitionAt: "2026-12-09T10:00:00Z", // set by the prior REVERT_UNENROLL
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":false}}}`),
+				UninstallTransitionSeqNo: 10, // set by the prior REVERT_UNENROLL
 			},
 			events: []AckRequest_Events_Item{{
 				json.RawMessage(`{
 				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
-			    }`), // a stale UNENROLL action created before the last transition
+			    }`), // a stale UNENROLL action older than the last transition
 			}},
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", "2026-12-09T09:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update or APIKeyInvalidate mock: the agent must not be touched.
 				return m
@@ -857,13 +855,13 @@ func TestHandleAckEvents(t *testing.T) {
 			// ack is failed; the stale one stays successful and is not retried.
 			name: "stale revert is not failed along with a fresh revert whose update fails",
 			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:        "access-key-id",
-				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
-				UninstallPending:      true,
-				UninstallPendingSince: "2026-12-09T10:00:00Z",
-				UninstallTransitionAt: "2026-12-09T10:00:00Z",
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         true,
+				UninstallPendingSince:    "2026-12-09T10:00:00Z",
+				UninstallTransitionSeqNo: 10,
 			},
 			events: []AckRequest_Events_Item{
 				{json.RawMessage(`{"action_id": "3b12dcd8-bde0-4045-92dc-c4b27668d739"}`)}, // stale REVERT_UNENROLL
@@ -876,8 +874,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "3b12dcd8-bde0-4045-92dc-c4b27668d739", "REVERT_UNENROLL", "2026-12-09T09:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "3b12dcd8-bde0-4045-92dc-c4b27668d739", "REVERT_UNENROLL", 9)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
 				return m
@@ -907,8 +905,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The revert state update fails; both acks must be marked failed.
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
@@ -941,8 +939,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				// The REVERT_UNENROLL result write (id "<action>:<agent>") fails; the
 				// UNENROLL result write succeeds.
 				m.On("Create", mock.Anything, mock.Anything,
@@ -977,8 +975,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything,
 					mock.MatchedBy(func(id string) bool {
 						return strings.HasPrefix(id, "1b12dcd8-bde0-4045-92dc-c4b27668d731:")
@@ -1011,8 +1009,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything,
 					mock.MatchedBy(func(id string) bool {
 						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
@@ -1022,7 +1020,7 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":true`) &&
-							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T10:00:00Z"`)
+							strings.Contains(s, `"uninstall_transition_seq_no":10`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
@@ -1033,12 +1031,12 @@ func TestHandleAckEvents(t *testing.T) {
 			// batch: the agent still enters pending uninstall.
 			name: "result write failure for a stale revert does not block a fresh unenroll",
 			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:        "access-key-id",
-				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
-				UninstallPending:      false,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z", // token from a prior episode
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // token from a prior episode
 			},
 			events: []AckRequest_Events_Item{
 				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // fresh UNENROLL
@@ -1051,8 +1049,8 @@ func TestHandleAckEvents(t *testing.T) {
 			err: &HTTPError{Status: http.StatusInternalServerError},
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T09:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything,
 					mock.MatchedBy(func(id string) bool {
 						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
@@ -1062,7 +1060,7 @@ func TestHandleAckEvents(t *testing.T) {
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":true`) &&
-							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`)
+							strings.Contains(s, `"uninstall_transition_seq_no":11`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
@@ -1074,12 +1072,12 @@ func TestHandleAckEvents(t *testing.T) {
 			// pending uninstall and the token advances to the UNENROLL action's time.
 			name: "stale revert retry does not hide a fresh unenroll",
 			agent: &model.Agent{
-				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:        "access-key-id",
-				LocalMetadata:         json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
-				UninstallPending:      false,
-				UninstallTransitionAt: "2026-12-09T10:00:00Z", // token from a prior episode
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // token from a prior episode
 			},
 			events: []AckRequest_Events_Item{
 				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // fresh UNENROLL
@@ -1088,50 +1086,16 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T09:00:00Z")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The UNENROLL wins: the agent enters pending uninstall and the token
-				// advances to the UNENROLL action's created_at.
+				// advances to the UNENROLL action's _seq_no.
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
 					mock.MatchedBy(func(body []byte) bool {
 						s := string(body)
 						return strings.Contains(s, `"uninstall_pending":true`) &&
-							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
-							!strings.Contains(s, `"policy_revision_idx"`)
-					}), mock.Anything).Return(nil).Once()
-				return m
-			},
-		},
-		{
-			// The newest REVERT_UNENROLL and the UNENROLL share a created_at, and the
-			// UNENROLL comes after that REVERT_UNENROLL in the request. An older
-			// REVERT_UNENROLL placed last must not decide the tie: the UNENROLL wins.
-			name: "older revert later in the batch does not break a created_at tie",
-			agent: &model.Agent{
-				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
-				Agent:            &model.AgentMetadata{Version: "8.0.0"},
-				AccessAPIKeyID:   "access-key-id",
-				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
-				UninstallPending: false,
-			},
-			events: []AckRequest_Events_Item{
-				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL, tied created_at
-				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL, tied created_at
-				{json.RawMessage(`{"action_id": "3b12dcd8-bde0-4045-92dc-c4b27668d739"}`)}, // older REVERT_UNENROLL
-			},
-			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
-			bulker: func(t *testing.T) *ftesting.MockBulk {
-				m := ftesting.NewMockBulk()
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T11:00:00Z")
-				expectAction(t, m, "3b12dcd8-bde0-4045-92dc-c4b27668d739", "REVERT_UNENROLL", "2026-12-09T09:00:00Z")
-				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
-					mock.MatchedBy(func(body []byte) bool {
-						s := string(body)
-						return strings.Contains(s, `"uninstall_pending":true`) &&
-							strings.Contains(s, `"uninstall_transition_at":"2026-12-09T11:00:00Z"`) &&
+							strings.Contains(s, `"uninstall_transition_seq_no":11`) &&
 							!strings.Contains(s, `"policy_revision_idx"`)
 					}), mock.Anything).Return(nil).Once()
 				return m
@@ -1159,8 +1123,8 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "")
-				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "")
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// The completed pair clears pending (idempotent) and forces a policy
 				// resend; it must not deactivate the agent.
@@ -2063,15 +2027,15 @@ func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
 	const policyID = "policy1"
 	tests := []struct {
 		name       string
-		token      string
+		token      int64
 		rev        int64
 		wantUpdate bool
 	}{
 		// The revision reset by a REVERT_UNENROLL must not be restored by an ack
 		// before the agent reports the re-sent policy at check-in.
-		{name: "ignored after a revert reset the revision", token: "2026-12-09T11:00:00Z", rev: 0, wantUpdate: false},
-		{name: "applied for an agent that never unenrolled", token: "", rev: 0, wantUpdate: true},
-		{name: "applied once the agent reported a revision", token: "2026-12-09T11:00:00Z", rev: 1, wantUpdate: true},
+		{name: "ignored after a revert reset the revision", token: 11, rev: 0, wantUpdate: false},
+		{name: "applied for an agent that never unenrolled", token: 0, rev: 0, wantUpdate: true},
+		{name: "applied once the agent reported a revision", token: 11, rev: 1, wantUpdate: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2081,10 +2045,10 @@ func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
 			}
 			ack := &AckT{bulk: bulker}
 			agent := &model.Agent{
-				Id:                    "agent-id",
-				PolicyID:              policyID,
-				PolicyRevisionIdx:     tc.rev,
-				UninstallTransitionAt: tc.token,
+				Id:                       "agent-id",
+				PolicyID:                 policyID,
+				PolicyRevisionIdx:        tc.rev,
+				UninstallTransitionSeqNo: tc.token,
 			}
 
 			err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), agent, "policy:"+policyID+":2")

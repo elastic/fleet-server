@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetActionPreservesTimestamp(t *testing.T) {
+func TestGetActionPreservesSeqNo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config.Cache{
 			NumCounters: 100,
@@ -30,9 +30,9 @@ func TestGetActionPreservesTimestamp(t *testing.T) {
 		defer c.cache.Close() // stop ristretto background goroutines before bubble exits
 
 		action := model.Action{
-			ActionID:  "action-id",
-			Type:      "REVERT_UNENROLL",
-			Timestamp: "2026-12-09T11:00:00Z",
+			ESDocument: model.ESDocument{SeqNo: 42},
+			ActionID:   "action-id",
+			Type:       "REVERT_UNENROLL",
 		}
 		c.SetAction(action)
 		synctest.Wait()
@@ -41,9 +41,9 @@ func TestGetActionPreservesTimestamp(t *testing.T) {
 		require.True(t, ok, "expected a cache hit for the stored action")
 		assert.Equal(t, action.ActionID, got.ActionID)
 		assert.Equal(t, action.Type, got.Type)
-		// The created_at timestamp must survive the cache so UNENROLL/REVERT_UNENROLL
-		// episode-token logic behaves the same on a cache hit as a fresh lookup.
-		assert.Equal(t, action.Timestamp, got.Timestamp, "cached action must preserve its @timestamp")
+		// The _seq_no orders UNENROLL and REVERT_UNENROLL acks, so it must survive
+		// the cache to behave the same on a cache hit as on a fresh lookup.
+		assert.Equal(t, action.SeqNo, got.SeqNo, "cached action must preserve its _seq_no")
 	})
 }
 

@@ -63,7 +63,7 @@ type CacheT struct {
 type actionCache struct {
 	actionID   string
 	actionType string
-	timestamp  string
+	seqNo      int64
 }
 
 // New creates a new cache.
@@ -108,9 +108,9 @@ func (c *CacheT) Reconfigure(cfg config.Cache) error {
 
 // SetAction sets an action in the cache.
 //
-// This will only cache the action ID, action Type and creation timestamp. So
-// `GetAction` will only return a `model.Action` with `ActionId`, `Type` and
-// `Timestamp` set.
+// This will only cache the action ID, action Type and the document's _seq_no.
+// So `GetAction` will only return a `model.Action` with `ActionId`, `Type` and
+// `SeqNo` set.
 func (c *CacheT) SetAction(action model.Action) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -119,9 +119,9 @@ func (c *CacheT) SetAction(action model.Action) {
 	v := actionCache{
 		actionID:   action.ActionID,
 		actionType: action.Type,
-		timestamp:  action.Timestamp,
+		seqNo:      action.SeqNo,
 	}
-	cost := len(action.ActionID) + len(action.Type) + len(action.Timestamp)
+	cost := len(action.ActionID) + len(action.Type)
 	ttl := c.cfg.ActionTTL
 	ok := c.cache.SetWithTTL(scopedKey, v, int64(cost), ttl)
 	c.log.Trace().
@@ -134,10 +134,9 @@ func (c *CacheT) SetAction(action model.Action) {
 // GetAction returns an action from the cache.
 //
 // This will only return a `model.Action` with the action ID, action Type and
-// creation Timestamp set, because `SetAction` only caches those fields. The
-// timestamp is preserved so acks that depend on the action's created_at (the
-// UNENROLL/REVERT_UNENROLL episode token) behave the same on a cache hit as on
-// a fresh Elasticsearch lookup.
+// the document's _seq_no set, because `SetAction` only caches those fields. The
+// _seq_no is preserved so the ordering of UNENROLL and REVERT_UNENROLL acks
+// behaves the same on a cache hit as on a fresh Elasticsearch lookup.
 func (c *CacheT) GetAction(id string) (model.Action, bool) {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -151,9 +150,9 @@ func (c *CacheT) GetAction(id string) (model.Action, bool) {
 			return model.Action{}, false
 		}
 		return model.Action{
-			ActionID:  action.actionID,
-			Type:      action.actionType,
-			Timestamp: action.timestamp,
+			ESDocument: model.ESDocument{SeqNo: action.seqNo},
+			ActionID:   action.actionID,
+			Type:       action.actionType,
 		}, ok
 	}
 

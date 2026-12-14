@@ -77,7 +77,6 @@ func TestFindActionIntegration(t *testing.T) {
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
 			Traceparent: "00-trace-span-01",
-			Timestamp:   "2026-12-09T10:00:00Z",
 			Agents:      []string{"agent-1"},
 			Data:        payload,
 			Signed:      signed,
@@ -115,9 +114,25 @@ func TestFindActionIntegration(t *testing.T) {
 			Type:        "UPGRADE",
 			Namespaces:  []string{"default"},
 			Traceparent: "00-trace-span-01",
-			Timestamp:   "2026-12-09T10:00:00Z",
 		}
+		want.SeqNo = action.SeqNo
 		assert.Equal(t, want, action)
+	})
+
+	t.Run("an action stored later has a higher _seq_no", func(t *testing.T) {
+		earlier, err := FindAction(ctx, bulker, "action-1", WithIndexName(index))
+		require.NoError(t, err)
+		err = ftesting.StoreActions(ctx, bulker, index, []model.Action{{
+			Id:       "doc-later",
+			ActionID: "action-later",
+			Type:     "UPGRADE",
+			Agents:   []string{"agent-1"},
+		}})
+		require.NoError(t, err)
+
+		later, err := FindAction(ctx, bulker, "action-later", WithIndexName(index))
+		require.NoError(t, err)
+		assert.Greater(t, later.SeqNo, earlier.SeqNo, "expected FindAction to return the document _seq_no")
 	})
 
 	t.Run("a split action returns one hit", func(t *testing.T) {
@@ -140,6 +155,7 @@ func TestFindActionIntegration(t *testing.T) {
 			Namespaces:  []string{"default"},
 			Traceparent: "00-trace-span-02",
 		}
+		want.SeqNo = action.SeqNo
 		assert.Equal(t, want, action)
 	})
 

@@ -58,12 +58,12 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	require.NoError(t, err)
 	policyID, rev := agent.PolicyID, agent.PolicyRevisionIdx
 
-	// Give the UNENROLL and REVERT_UNENROLL actions distinct, increasing
-	// created_at timestamps so the episode-token (uninstall_transition_at)
-	// record-and-compare path is exercised: the REVERT_UNENROLL must be created
-	// after the UNENROLL to be accepted as its reversal.
+	// Give the REVERT_UNENROLL an @timestamp before the UNENROLL's, as if the
+	// Kibana instance that created it had a clock behind: the transitions are
+	// ordered by the action documents' _seq_no, so the REVERT_UNENROLL, created
+	// after the UNENROLL, must still be accepted as its reversal.
 	unenrollTS := time.Now().UTC().Format(time.RFC3339)
-	revertTS := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+	revertTS := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 
 	t.Log("Create UNENROLL action (first step of the remote-uninstall flow)")
 	unenrollActionID := uuid.Must(uuid.NewV4()).String()
@@ -82,7 +82,7 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	t.Log("Ack the UNENROLL action; the agent enters the pending-uninstall state")
 	AgentAck(t, ctx, srv, gotUnenrollID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentPendingUninstall(t, ctx, srv, resp.Item.Id)
-	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, unenrollTS)
+	AssertAgentUninstallTransitionSeqNo(t, ctx, srv, resp.Item.Id, unenrollActionID)
 
 	t.Log("Create REVERT_UNENROLL action (payload-free)")
 	revertActionID := uuid.Must(uuid.NewV4()).String()
@@ -103,7 +103,7 @@ func Test_Agent_Revert_Unenroll_Action(t *testing.T) {
 	t.Log("Ack the REVERT_UNENROLL action; Fleet Server clears the pending-uninstall state")
 	AgentAck(t, ctx, srv, gotRevertID, resp.Item.Id, resp.Item.AccessApiKey)
 	AssertAgentUnenrollReverted(t, ctx, srv, resp.Item.Id)
-	AssertAgentUninstallTransitionAt(t, ctx, srv, resp.Item.Id, revertTS)
+	AssertAgentUninstallTransitionSeqNo(t, ctx, srv, resp.Item.Id, revertActionID)
 
 	t.Log("Checkin again; the agent receives its policy with a fresh Elasticsearch output key")
 	// CheckinWithBodyToken asserts the POLICY_CHANGE carries a non-empty default
@@ -325,16 +325,18 @@ func AssertAgentUnenrollReverted(t *testing.T, ctx context.Context, srv *tserver
 	require.Zero(t, agent.PolicyRevisionIdx, "expected policy_revision_idx to be reset so the check-ins re-send the policy")
 }
 
-// AssertAgentUninstallTransitionAt asserts that the agent's episode token
-// (uninstall_transition_at) equals the expected action created_at, confirming
-// the acknowledged UNENROLL/REVERT_UNENROLL action's timestamp was recorded.
-func AssertAgentUninstallTransitionAt(t *testing.T, ctx context.Context, srv *tserver, agentID, expected string) {
+// AssertAgentUninstallTransitionSeqNo asserts that the agent's episode token
+// (uninstall_transition_seq_no) equals the _seq_no of the given action's
+// document, confirming the acknowledged UNENROLL/REVERT_UNENROLL was recorded.
+func AssertAgentUninstallTransitionSeqNo(t *testing.T, ctx context.Context, srv *tserver, agentID, actionID string) {
 	t.Helper()
 
+	action, err := dl.FindAction(ctx, srv.bulker, actionID)
+	require.NoError(t, err)
 	agent, err := dl.GetAgent(ctx, srv.bulker, agentID)
 	require.NoError(t, err)
-	require.Equal(t, expected, agent.UninstallTransitionAt,
-		"expected uninstall_transition_at to record the acknowledged action's created_at")
+	require.Equal(t, action.SeqNo, agent.UninstallTransitionSeqNo,
+		"expected uninstall_transition_seq_no to record the acknowledged action's _seq_no")
 }
 
 // AssertAgentPolicyRevisionRecorded asserts the agent document records the
