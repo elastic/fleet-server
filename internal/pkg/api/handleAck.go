@@ -848,7 +848,9 @@ func agentSupportsUninstall(zlog zerolog.Logger, agent *model.Agent) bool {
 // Fleet Server does not filter actions by this state. It does, however,
 // invalidate the agent's output API keys (for example Elasticsearch) so the
 // unenrolled agent immediately stops shipping data. The access key and the
-// agent's active state are removed when the UNINSTALL is acked (handleUnenroll).
+// agent's active state are removed when the UNINSTALL is acked (handleUnenroll),
+// and the pending-uninstall state is cleared when a REVERT_UNENROLL is acked
+// (handleRevertUnenroll).
 func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, unenrollCreatedAt string) error {
 	span, ctx := apm.StartSpan(ctx, "ackUninstallPending", "process")
 	defer span.End()
@@ -1041,7 +1043,7 @@ func supersedes(createdAt, token string) bool {
 // No acknowledgement of the re-sent policy is needed, so this works with
 // policy change acks disabled. The agent reports no policy revision at
 // check-in until it stores a POLICY_CHANGE, so each check-in subscribes from
-// the stored revision and receives the policy, also after a lost response.
+// the reset revision and receives the policy, also after a lost response.
 // Once the agent stores the policy it reports its revision, which the check-in
 // records, and the resend stops. Credentials are not touched here: Fleet
 // Server keeps the access key throughout the pending-uninstall state, and

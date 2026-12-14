@@ -84,6 +84,32 @@ func TestRevertUnenrollWinsBatch(t *testing.T) {
 	}
 }
 
+func TestSupersedes(t *testing.T) {
+	const token = "2026-12-09T10:00:00Z"
+	tests := []struct {
+		name      string
+		createdAt string
+		token     string
+		want      bool
+	}{
+		{name: "no token", createdAt: "2026-12-09T09:00:00Z", want: true},
+		{name: "no token and no created_at", want: true},
+		{name: "newer action", createdAt: "2026-12-09T11:00:00Z", token: token, want: true},
+		{name: "newer action with fractional seconds", createdAt: "2026-12-09T10:00:00.001Z", token: token, want: true},
+		{name: "same instant", createdAt: token, token: token, want: false},
+		{name: "same instant in a different format", createdAt: "2026-12-09T11:00:00+01:00", token: token, want: false},
+		{name: "older action", createdAt: "2026-12-09T09:00:00Z", token: token, want: false},
+		{name: "missing created_at", token: token, want: false},
+		{name: "unparseable created_at", createdAt: "not-a-time", token: token, want: false},
+		{name: "unparseable token", createdAt: "2026-12-09T11:00:00Z", token: "not-a-time", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, supersedes(tc.createdAt, tc.token))
+		})
+	}
+}
+
 func TestMakeUpdatePolicyBody(t *testing.T) {
 	const policyID = "ed110be4-c2a0-42b8-adc0-94c2f0569207"
 	const newRev = 2
@@ -648,6 +674,38 @@ func TestHandleAckEvents(t *testing.T) {
 			},
 		},
 		{
+			// A terminal UNINSTALL in the same batch takes precedence over a
+			// REVERT_UNENROLL: the agent is invalidated and deactivated, and the revert
+			// is skipped so it does not reset the policy revision of an inactive agent.
+			// A second update for the revert would be unmatched and fail the test.
+			name: "batch with revert and terminal uninstall takes terminal path only",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: true,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // REVERT_UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // UNINSTALL
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", "")
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"active":false`) &&
+							strings.Contains(s, `"uninstalled_at"`) &&
+							!strings.Contains(s, `"policy_revision_idx"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
 			// A REVERT_UNENROLL without a created_at for an agent that is not pending
 			// uninstall cannot be told apart from a redelivered ack, so it is a
 			// no-op: no Update must happen. An unexpected Update call would fail the
@@ -890,6 +948,40 @@ func TestHandleAckEvents(t *testing.T) {
 				m.On("Create", mock.Anything, mock.Anything,
 					mock.MatchedBy(func(id string) bool {
 						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update: a split pair applies no transition.
+				return m
+			},
+		},
+		{
+			// The mirror case: the UNENROLL result write fails, so the successfully
+			// recorded REVERT_UNENROLL must be failed too and no state Update may
+			// happen.
+			name: "unenroll result write failure fails both acks of the pair",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusInternalServerError),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", "2026-12-09T10:00:00Z")
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", "2026-12-09T11:00:00Z")
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "1b12dcd8-bde0-4045-92dc-c4b27668d731:")
 					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update: a split pair applies no transition.
