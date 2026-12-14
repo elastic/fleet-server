@@ -301,7 +301,16 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		action, ok := ack.cache.GetAction(event.ActionId)
 		if !ok {
 			// Find action by ID
-			actions, err := dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			var err error
+			action, err = dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			if errors.Is(err, dl.ErrNotFound) {
+				// Set 404 if action is not found. The agent can retry it later.
+				log.Error().Msg("no matching action")
+				setResult(n, http.StatusNotFound)
+				vSpan.End()
+				span.End()
+				continue
+			}
 			if err != nil {
 				log.Error().Err(err).Msg("find action")
 				setError(n, err)
@@ -309,16 +318,6 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 				span.End()
 				continue
 			}
-
-			// Set 404 if action is not found. The agent can retry it later.
-			if len(actions) == 0 {
-				log.Error().Msg("no matching action")
-				setResult(n, http.StatusNotFound)
-				vSpan.End()
-				span.End()
-				continue
-			}
-			action = actions[0]
 			ack.cache.SetAction(action)
 		}
 		vSpan.End()
@@ -601,7 +600,7 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 
 		err := ack.updateAPIKey(ctx,
 			zlog,
-			agent.Id,
+			agent.Id, agent.PolicyID, currRev,
 			output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName)
 		if err != nil {
 			return err
@@ -665,16 +664,16 @@ func (ack *AckT) clearPolicyResend(ctx context.Context, zlog zerolog.Logger, age
 
 func (ack *AckT) updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
-	agentID string,
+	agentID, policyID string, revisionIdx int64,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
-	return updateAPIKey(ctx, zlog, ack.bulk, agentID, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
+	return updateAPIKey(ctx, zlog, ack.bulk, agentID, policyID, revisionIdx, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
 }
 
 func updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
 	bulk bulk.Bulk,
-	agentID string,
+	agentID, policyID string, revisionIdx int64,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
 	// use output bulker if exists
@@ -729,13 +728,36 @@ func updateAPIKey(ctx context.Context,
 			}
 		}
 	}
-	// Process retirement records regardless of whether an active key is present.
-	// This handles entries that park records without a live replacement key — e.g.,
-	// an mOTLP→external OTLP transition where the output survives but the key is retired.
-	invalidateAPIKeys(ctx, zlog, bulk, toRetireAPIKeyIDs, apiKeyID)
-	deleteRetiredSecrets(ctx, zlog, bulk, toRetireAPIKeyIDs)
+
+	// remove API keys that are no longer being used by the agent
+	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
+	invalidateAPIKeys(ctx, zlog, bulk, due, apiKeyID)
+	deleteRetiredSecrets(ctx, zlog, bulk, due)
 
 	return nil
+}
+
+// dueRetirementRecords returns the records of [toRetireAPIKeyIDs] whose key may be retired now
+// that the agent has applied revisionIdx of policyID.
+//
+// A record is due when:
+//   - it was parked by that policy at revisionIdx or earlier, or
+//   - it was parked by another policy: callers only pass the policy the agent is assigned to,
+//     so the agent has since been reassigned and the policy it runs no longer carries the key, or
+//   - it predates the policy_id/revision_idx fields (both empty), in which case the previous
+//     behaviour of retiring on any policy change is kept.
+//
+// The policy_revision_idx stored on the agent doc must not be used for this check: check-in
+// writes are buffered and acks can arrive late, so it can lag behind what the agent runs.
+func dueRetirementRecords(toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, policyID string, revisionIdx int64) []model.ToRetireAPIKeyIdsItems {
+	due := make([]model.ToRetireAPIKeyIdsItems, 0, len(toRetireAPIKeyIDs))
+	for _, k := range toRetireAPIKeyIDs {
+		if k.PolicyID == policyID && k.RevisionIdx > revisionIdx {
+			continue
+		}
+		due = append(due, k)
+	}
+	return due
 }
 
 func (ack *AckT) updateAgentDoc(ctx context.Context,
