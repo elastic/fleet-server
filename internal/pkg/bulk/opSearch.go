@@ -133,6 +133,10 @@ func (b *Bulker) flushSearch(ctx context.Context, queue queueT) error {
 
 	var buf bytes.Buffer
 	buf.Grow(bufSz)
+<<<<<<< HEAD
+=======
+	defer b.putFlushBuf(buf)
+>>>>>>> 28cbcf3 (Cap pooled bulk buffer sizes to reduce memory retention (#8396))
 
 	queueCnt := 0
 	links := []apm.SpanLink{}
@@ -313,6 +317,10 @@ func (b *Bulker) flushEnrollSearch(ctx context.Context, queue queueT) error {
 	bufSz := max(len(canonicals)*kRoughEstimatePerItem, queue.pending)
 	var buf bytes.Buffer
 	buf.Grow(bufSz)
+<<<<<<< HEAD
+=======
+	defer b.putFlushBuf(buf)
+>>>>>>> 28cbcf3 (Cap pooled bulk buffer sizes to reduce memory retention (#8396))
 
 	for _, n := range canonicals {
 		buf.Write(n.buf.Bytes())

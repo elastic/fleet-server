@@ -115,6 +115,28 @@ const (
 	defaultApikeyMaxReqSize               = 100 * 1024 * 1024
 	defaultFlushContextTimeout            = time.Minute * 1
 	defaultMaxPendingBulkDispatches int64 = 0 // 0 means no limit
+<<<<<<< HEAD
+=======
+
+	// dispatchAbortDrainTimeout bounds how long the drain helper waits for
+	// a late response from the Run loop on an abort from the second
+	// select() of the dispatch method before giving up on freeing blk.
+	// Three flush intervals give enough headroom for the blk to be picked
+	// up, sent to ES, and responded to even under heavy load.
+	dispatchAbortDrainTimeout = 3 * defaultFlushInterval
+
+	// maxBlkBufCap is the maximum capacity for a pooled block buffer (64 KiB).
+	// This heuristic value matches the common Go sync.Pool cap (as in fmt and
+	// encoding/json) to cover normal single-item operations and let GC reclaim
+	// large documents.
+	maxBlkBufCap = 64 << 10
+
+	// maxFlushBufCap is the maximum capacity for a pooled flush buffer (1 MiB).
+	// This heuristic value covers normal batches and bounds idle memory. Above this
+	// limit, the cost of a new buffer allocation is small compared to the
+	// Elasticsearch request.
+	maxFlushBufCap = 1 << 20
+>>>>>>> 28cbcf3 (Cap pooled bulk buffer sizes to reduce memory retention (#8396))
 )
 
 func NewBulker(es esapi.Transport, tracer *apm.Tracer, opts ...BulkOpt) *Bulker {
@@ -637,7 +659,20 @@ func (b *Bulker) newBlk(action actionT, opts optionsT) *bulkT {
 
 func (b *Bulker) freeBlk(blk *bulkT) {
 	blk.reset()
+	// Replace a large buffer so the pool does not hold it across GC cycles.
+	if blk.buf.Cap() > maxBlkBufCap {
+		blk.buf = Buf{}
+	}
 	b.blkPool.Put(blk)
+}
+
+func (b *Bulker) putFlushBuf(buf *bytes.Buffer) {
+	// Discard a large buffer so the pool does not hold it across GC cycles.
+	if buf.Cap() > maxFlushBufCap {
+		return
+	}
+	buf.Reset()
+	b.flushBufPool.Put(buf)
 }
 
 func (b *Bulker) validateIndex(index string) error {
