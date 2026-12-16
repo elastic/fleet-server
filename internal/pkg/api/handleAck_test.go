@@ -1403,3 +1403,40 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 		bulker.AssertExpectations(t)
 	})
 }
+
+// TestAckPolicyAndActionResultWritesSkipRefresh verifies that the high-fanout writes on the ack path
+// (agent policy update and non-upgrade action results) do not force an Elasticsearch refresh.
+func TestAckPolicyAndActionResultWritesSkipRefresh(t *testing.T) {
+	const (
+		actionID = "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+		agentID  = "ab12dcd8-bde0-4045-92dc-c4b27668d735"
+	)
+	// No options at all for Create; only retry_on_conflict for Update.
+	noOpts := mock.MatchedBy(func(opts []bulk.Opt) bool { return len(opts) == 0 })
+	retryOnly := mock.MatchedBy(func(opts []bulk.Opt) bool { return len(opts) == 1 })
+
+	cfg := &config.Server{Limits: config.ServerLimits{}}
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+
+	t.Run("updateAgentDoc", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, agentID, mock.Anything, retryOnly).Return(nil).Once()
+		ack := NewAckT(cfg, bulker, c)
+		require.NoError(t, ack.updateAgentDoc(context.Background(), testlog.SetLogger(t), agentID, 2, "policy1"))
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("non-upgrade action result", func(t *testing.T) {
+		rawEvent, err := json.Marshal(map[string]any{"action_id": actionID, "agent_id": "agent"})
+		require.NoError(t, err)
+		agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: "agent", Version: "8.0.0"}}
+		action := model.Action{Id: "doc", ActionID: actionID, Type: "SETTINGS"}
+
+		bulker := ftesting.NewMockBulk()
+		bulker.On("Create", mock.Anything, dl.FleetActionsResults, actionID+":"+agentID, mock.Anything, noOpts).Return("", nil).Once()
+		ack := NewAckT(cfg, bulker, c)
+		require.NoError(t, ack.handleActionResult(context.Background(), testlog.SetLogger(t), agent, action, AckRequest_Events_Item{rawEvent}))
+		bulker.AssertExpectations(t)
+	})
+}

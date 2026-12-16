@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -176,4 +177,82 @@ func TestHandleUpgrade(t *testing.T) {
 			assert.Equal(t, tt.upgradeDetails, got.UpgradeDetails)
 		})
 	}
+}
+
+func TestUpdateAgentDoc(t *testing.T) {
+	ctx := t.Context()
+	// The bulker must outlive t.Context() (cancelled before t.Cleanup runs) so cleanup can delete documents.
+	bulkerCtx, cancelBulker := context.WithCancel(context.Background())
+	t.Cleanup(cancelBulker) // registered first, so it runs last
+	bulker := ftesting.SetupBulk(bulkerCtx, t)
+	logger := testlog.SetLogger(t)
+
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+	ack := NewAckT(&config.Server{}, bulker, c)
+
+	agentID := uuid.Must(uuid.NewV4()).String()
+	now := time.Now().UTC().Format(time.RFC3339)
+	agent := &model.Agent{
+		Id:                agentID,
+		Active:            true,
+		EnrolledAt:        now,
+		PolicyID:          "policy1",
+		PolicyRevisionIdx: 1,
+		Agent:             &model.AgentMetadata{ID: agentID, Version: "9.0.0"},
+	}
+	body, err := json.Marshal(agent)
+	require.NoError(t, err)
+	_, err = bulker.Create(ctx, dl.FleetAgents, agentID, body)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, bulker.Delete(cleanCtx, dl.FleetAgents, agentID))
+	})
+
+	require.NoError(t, ack.updateAgentDoc(ctx, logger, agentID, 3, "policy1"))
+
+	// Agent documents are read by ID (realtime get), so the update must be visible without a refresh.
+	got, err := dl.GetAgent(ctx, bulker, agentID)
+	require.NoError(t, err)
+	assert.Equal(t, "policy1", got.PolicyID)
+	assert.Equal(t, int64(3), got.PolicyRevisionIdx)
+	assert.True(t, got.Active)
+}
+
+func TestHandleActionResultNonUpgrade(t *testing.T) {
+	ctx := t.Context()
+	bulker := ftesting.SetupBulk(ctx, t)
+	logger := testlog.SetLogger(t)
+
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+	ack := NewAckT(&config.Server{}, bulker, c)
+
+	agentID := uuid.Must(uuid.NewV4()).String()
+	actionID := uuid.Must(uuid.NewV4()).String()
+	agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: agentID, Version: "9.0.0"}}
+	action := model.Action{Id: "doc", ActionID: actionID, Type: "SETTINGS"}
+
+	rawEvent, err := json.Marshal(map[string]any{"action_id": actionID, "agent_id": agentID})
+	require.NoError(t, err)
+
+	require.NoError(t, ack.handleActionResult(ctx, logger, agent, action, AckRequest_Events_Item{rawEvent}))
+
+	// .fleet-actions-results is a data stream, so documents cannot be read by ID. Force a refresh from the
+	// test (the code under test does not) and confirm the result document was created.
+	cli := bulker.Client()
+	res, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(dl.FleetActionsResults))
+	require.NoError(t, err)
+	_ = res.Body.Close()
+
+	query := fmt.Sprintf(`{"query":{"ids":{"values":[%q]}}}`, actionID+":"+agentID)
+	hits, err := bulker.Search(ctx, dl.FleetActionsResults, []byte(query))
+	require.NoError(t, err)
+	require.Len(t, hits.Hits, 1)
+	var result model.ActionResult
+	require.NoError(t, hits.Hits[0].Unmarshal(&result))
+	assert.Equal(t, actionID, result.ActionID)
+	assert.Equal(t, agentID, result.AgentID)
 }

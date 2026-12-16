@@ -144,6 +144,11 @@ func CheckActionResultsNamespace(t *testing.T, ctx context.Context, srv *tserver
 
 	client := srv.bulker.Client()
 
+	// Fleet Server does not force a refresh when writing action results, so refresh before searching.
+	refreshRes, err := client.Indices.Refresh(client.Indices.Refresh.WithIndex(".fleet-actions-results"))
+	require.NoError(t, err)
+	require.NoError(t, refreshRes.Body.Close())
+
 	res, err := client.Search(
 		client.Search.WithIndex(".fleet-actions-results"),
 		client.Search.WithBody(strings.NewReader(queryBuff.String())),
