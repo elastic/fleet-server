@@ -360,7 +360,7 @@ func newUpgradeTestWithData(t *testing.T, ctx context.Context, srv *tserver, dat
 	// Kibana marks the agent as updating when it creates the UPGRADE action, with the same timestamp.
 	body, err := bulk.UpdateFields{dl.FieldUpgradeStartedAt: u.created}.Marshal()
 	require.NoError(t, err)
-	require.NoError(t, srv.bulker.Update(ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
+	require.NoError(t, srv.bulker.Update(ctx, dl.FleetAgents, u.agentID, body))
 	return u
 }
 
@@ -403,7 +403,7 @@ func (u *upgradeTest) startLaterUpgrade() {
 	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	body, err := bulk.UpdateFields{dl.FieldUpgradeStartedAt: later, dl.FieldUpgradedAt: nil}.Marshal()
 	require.NoError(u.t, err)
-	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
+	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body))
 }
 
 // storeUpgradeDetails stores upgrade_details in the given state on the agent, as left by a check-in
@@ -416,7 +416,7 @@ func (u *upgradeTest) storeUpgradeDetails(state string, metadata map[string]any)
 	}
 	body, err := bulk.UpdateFields{dl.FieldUpgradeDetails: details}.Marshal()
 	require.NoError(u.t, err)
-	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body, bulk.WithRefresh()))
+	require.NoError(u.t, u.srv.bulker.Update(u.ctx, dl.FleetAgents, u.agentID, body))
 }
 
 // checkinNoDetails sends a check-in without upgrade_details, which ends a watched upgrade.
@@ -482,9 +482,17 @@ func (u *upgradeTest) ack(errMsg string) {
 func (u *upgradeTest) refresh(index string) {
 	u.t.Helper()
 	client := u.srv.bulker.Client()
-	res, err := client.Indices.Refresh(client.Indices.Refresh.WithIndex(index))
+	res, err := client.Indices.Refresh(
+		client.Indices.Refresh.WithContext(u.ctx),
+		client.Indices.Refresh.WithIndex(index),
+	)
 	require.NoError(u.t, err)
-	res.Body.Close()
+
+	closeErr := res.Body.Close()
+	require.NoError(u.t, closeErr)
+
+	isErr := res.IsError()
+	require.False(u.t, isErr, res.String())
 }
 
 // results returns the action results of the agent for the UPGRADE action.
