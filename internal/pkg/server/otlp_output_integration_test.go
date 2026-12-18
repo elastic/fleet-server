@@ -121,27 +121,14 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 	_, actionID1 := Checkin(t, ctx, srvCopy, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE")
 
 	// Retrieve the minted OTLP key ID and secret reference from the agent doc.
-	var otlpKeyID, otlpSecretID string
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
-		if err != nil {
-			return err
-		}
-		otlpOut, ok := agent.Outputs[otlpOutputName]
-		if !ok {
-			return fmt.Errorf("output %q not found on agent doc after checkin", otlpOutputName)
-		}
-		if otlpOut.APIKeyID == "" {
-			return fmt.Errorf("output %q has no APIKeyID on agent doc", otlpOutputName)
-		}
-		secretID, ok := secret.ParseSecretReference(otlpOut.APIKey)
-		if !ok {
-			return fmt.Errorf("output %q: api_key %q is not a secret reference", otlpOutputName, otlpOut.APIKey)
-		}
-		otlpKeyID = otlpOut.APIKeyID
-		otlpSecretID = secretID
-		return nil
-	}, ftesting.RetrySleep(time.Second))
+	agent, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
+	require.NoError(t, err)
+	otlpOut, ok := agent.Outputs[otlpOutputName]
+	require.True(t, ok, "output %q not found on agent doc after checkin", otlpOutputName)
+	require.NotEmpty(t, otlpOut.APIKeyID, "output %q has no APIKeyID on agent doc", otlpOutputName)
+	otlpSecretID, ok := secret.ParseSecretReference(otlpOut.APIKey)
+	require.True(t, ok, "output %q: api_key %q is not a secret reference", otlpOutputName, otlpOut.APIKey)
+	otlpKeyID := otlpOut.APIKeyID
 
 	// The key must be live before the output is removed.
 	localESURL := ftesting.LocalESURL()
@@ -171,22 +158,7 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 	_, actionID2 := Checkin(t, ctx, srvCopy, resp.Item.Id, resp.Item.AccessApiKey, false, "POLICY_CHANGE")
 
 	// Verify the retirement record is persisted on the default output.
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
-		if err != nil {
-			return err
-		}
-		defaultOut, ok := got.Outputs[tDefault]
-		if !ok {
-			return fmt.Errorf("default output not found on agent doc")
-		}
-		if len(defaultOut.ToRetireAPIKeyIds) == 0 {
-			return fmt.Errorf("expected ToRetireAPIKeyIds to be populated after %s removal", otlpOutputName)
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+	got, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 	require.NoError(t, err)
 
 	defaultOut, ok := got.Outputs[tDefault]
