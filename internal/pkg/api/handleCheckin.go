@@ -793,7 +793,19 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	if err != nil {
 		return err
 	}
+<<<<<<< HEAD
 	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+=======
+	// The terminal details are stored even if the result could not be created, so that a later
+	// check-in without upgrade_details cannot mistake the upgrade for a successful one. A failed
+	// result does not fail the check-in (the agent must still report its health and receive
+	// actions): it is logged, and retried by the next check-in that reports the terminal state or
+	// omits upgrade_details, as upgrade_started_at is still set.
+	if resultErr != nil {
+		zerolog.Ctx(ctx).Error().Err(resultErr).Str(ecs.ActionID, details.ActionId).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
+	}
+	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
+>>>>>>> 1c23ad0 (Remove forced refresh from check-in upgrade agent updates (#8523))
 }
 
 func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) error {
@@ -831,7 +843,11 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		if err != nil {
 			return err
 		}
+<<<<<<< HEAD
 		return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+=======
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
+>>>>>>> 1c23ad0 (Remove forced refresh from check-in upgrade agent updates (#8523))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
@@ -847,7 +863,11 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	if err != nil {
 		return err
 	}
+<<<<<<< HEAD
 	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+=======
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
+>>>>>>> 1c23ad0 (Remove forced refresh from check-in upgrade agent updates (#8523))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated
