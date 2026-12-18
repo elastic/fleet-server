@@ -180,45 +180,77 @@ func TestHandleUpgrade(t *testing.T) {
 }
 
 func TestUpdateAgentDoc(t *testing.T) {
+	tests := []struct {
+		name             string
+		storedPolicyID   string
+		storedRevisionID int64
+		updatePolicyID   string
+		updateRevision   int64
+		wantPolicyID     string
+		wantRevision     int64
+	}{
+		{
+			name:             "matching policy_id updates revision",
+			storedPolicyID:   "policy1",
+			storedRevisionID: 1,
+			updatePolicyID:   "policy1",
+			updateRevision:   3,
+			wantPolicyID:     "policy1",
+			wantRevision:     3,
+		},
+		{
+			name:             "mismatched policy_id is a no-op",
+			storedPolicyID:   "policy1",
+			storedRevisionID: 1,
+			updatePolicyID:   "policy2",
+			updateRevision:   3,
+			wantPolicyID:     "policy1",
+			wantRevision:     1,
+		},
+	}
+
 	ctx := t.Context()
 	// The bulker must outlive t.Context() (cancelled before t.Cleanup runs) so cleanup can delete documents.
 	bulkerCtx, cancelBulker := context.WithCancel(context.Background())
 	t.Cleanup(cancelBulker) // registered first, so it runs last
 	bulker := ftesting.SetupBulk(bulkerCtx, t)
-	logger := testlog.SetLogger(t)
 
 	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
 	require.NoError(t, err)
 	ack := NewAckT(&config.Server{}, bulker, c)
 
-	agentID := uuid.Must(uuid.NewV4()).String()
-	now := time.Now().UTC().Format(time.RFC3339)
-	agent := &model.Agent{
-		Id:                agentID,
-		Active:            true,
-		EnrolledAt:        now,
-		PolicyID:          "policy1",
-		PolicyRevisionIdx: 1,
-		Agent:             &model.AgentMetadata{ID: agentID, Version: "9.0.0"},
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := testlog.SetLogger(t)
+			agentID := uuid.Must(uuid.NewV4()).String()
+			agent := &model.Agent{
+				Id:                agentID,
+				Active:            true,
+				EnrolledAt:        time.Now().UTC().Format(time.RFC3339),
+				PolicyID:          tc.storedPolicyID,
+				PolicyRevisionIdx: tc.storedRevisionID,
+				Agent:             &model.AgentMetadata{ID: agentID, Version: "9.0.0"},
+			}
+			body, err := json.Marshal(agent)
+			require.NoError(t, err)
+			_, err = bulker.Create(ctx, dl.FleetAgents, agentID, body)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				assert.NoError(t, bulker.Delete(cleanCtx, dl.FleetAgents, agentID))
+			})
+
+			require.NoError(t, ack.updateAgentDoc(ctx, logger, agentID, tc.updateRevision, tc.updatePolicyID))
+
+			// Agent documents are read by ID (realtime get), so the update must be visible without a refresh.
+			got, err := dl.GetAgent(ctx, bulker, agentID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPolicyID, got.PolicyID)
+			assert.Equal(t, tc.wantRevision, got.PolicyRevisionIdx)
+			assert.True(t, got.Active)
+		})
 	}
-	body, err := json.Marshal(agent)
-	require.NoError(t, err)
-	_, err = bulker.Create(ctx, dl.FleetAgents, agentID, body)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		assert.NoError(t, bulker.Delete(cleanCtx, dl.FleetAgents, agentID))
-	})
-
-	require.NoError(t, ack.updateAgentDoc(ctx, logger, agentID, 3, "policy1"))
-
-	// Agent documents are read by ID (realtime get), so the update must be visible without a refresh.
-	got, err := dl.GetAgent(ctx, bulker, agentID)
-	require.NoError(t, err)
-	assert.Equal(t, "policy1", got.PolicyID)
-	assert.Equal(t, int64(3), got.PolicyRevisionIdx)
-	assert.True(t, got.Active)
 }
 
 func TestHandleActionResultNonUpgrade(t *testing.T) {
