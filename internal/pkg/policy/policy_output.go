@@ -616,7 +616,7 @@ func parkRetirementRecord(ctx context.Context, zlog zerolog.Logger, bulker bulk.
 	if err != nil {
 		return fmt.Errorf("could not update painless script: %w", err)
 	}
-	if err = bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRetryOnConflict(3)); err != nil {
 		zlog.Error().Err(err).Msg("fail update agent record")
 		return fmt.Errorf("fail update agent record: %w", err)
 	}
