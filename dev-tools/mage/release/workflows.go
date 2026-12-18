@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	devtools "github.com/elastic/fleet-server/v7/dev-tools/mage"
-	"github.com/google/go-github/v68/github"
+	"github.com/google/go-github/v93/github"
 )
 
 // Shared PR label names (match vault-bot / beats / elastic-agent release PRs).

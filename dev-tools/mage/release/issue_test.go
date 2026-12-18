@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	devtools "github.com/elastic/fleet-server/v7/dev-tools/mage"
-	"github.com/google/go-github/v68/github"
+	"github.com/google/go-github/v93/github"
 )
 
 func TestReleaseIssueTitle(t *testing.T) {
