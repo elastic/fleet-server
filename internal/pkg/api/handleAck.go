@@ -433,8 +433,7 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 	// Convert ack event to action result document
 	acr := eventToActionResult(agent.Id, action.Type, action.Namespaces, ev)
 
-	// Save action result document. No refresh is requested: Fleet Server never reads
-	// .fleet-actions-results and Kibana queries it asynchronously.
+	// Save action result document.
 	if err := dl.CreateActionResult(ctx, ack.bulk, acr); err != nil {
 		zlog.Error().Err(err).Str(ecs.AgentID, agent.Agent.ID).Str(ecs.ActionID, action.Id).Msg("create action result")
 		return err
