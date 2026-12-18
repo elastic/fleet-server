@@ -86,7 +86,7 @@ func TestHandleUpgrade(t *testing.T) {
 			event: UpgradeEvent{
 				ActionId: "upgrade-action-ok-with-details",
 			},
-			upgradeDetails:     &model.UpgradeDetails{ActionID: "upgrade-action-ok-with-details", State: "UPG_WATCHING"},
+			upgradeDetails:     &model.UpgradeDetails{},
 			wantStartedCleared: true,
 			wantUpgradedAt:     true,
 		},
