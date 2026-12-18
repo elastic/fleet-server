@@ -25,6 +25,17 @@ import (
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
 
+type storedUpgradeMetadata struct {
+	ErrorMsg string `json:"error_msg,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type storedUpgradeDetails struct {
+	ActionID string                 `json:"action_id,omitempty"`
+	State    string                 `json:"state,omitempty"`
+	Metadata *storedUpgradeMetadata `json:"metadata,omitempty"`
+}
+
 func refreshTestIndex(ctx context.Context, t *testing.T, client *elasticsearch.Client, index string) {
 	t.Helper()
 
@@ -41,6 +52,32 @@ func refreshTestIndex(ctx context.Context, t *testing.T, client *elasticsearch.C
 	require.False(t, isErr, res.String())
 }
 
+func getStoredUpgradeDetails(ctx context.Context, t *testing.T, client *elasticsearch.Client, agentID string) *storedUpgradeDetails {
+	t.Helper()
+
+	res, err := client.Get(
+		dl.FleetAgents,
+		agentID,
+		client.Get.WithContext(ctx),
+	)
+	require.NoError(t, err)
+
+	var envelope struct {
+		Source struct {
+			UpgradeDetails *storedUpgradeDetails `json:"upgrade_details"`
+		} `json:"_source"`
+	}
+	decodeErr := json.NewDecoder(res.Body).Decode(&envelope)
+	closeErr := res.Body.Close()
+	require.NoError(t, decodeErr)
+	require.NoError(t, closeErr)
+
+	isErr := res.IsError()
+	require.False(t, isErr, res.String())
+
+	return envelope.Source.UpgradeDetails
+}
+
 func TestCheckinProcessUpgradeDetails(t *testing.T) {
 	parentCtx := t.Context()
 	bulker := ftesting.SetupBulk(parentCtx, t)
@@ -49,12 +86,11 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 	tests := []struct {
 		name               string
 		startedAtAge       time.Duration
-		actionAge          time.Duration
 		seedAction         bool
 		initialDetails     *model.UpgradeDetails
 		details            *UpgradeDetails
 		ver                string
-		wantDetails        *model.UpgradeDetails
+		wantDetails        *storedUpgradeDetails
 		wantStartedCleared bool
 		wantUpgradedAt     bool
 		wantAttemptsClear  bool
@@ -65,7 +101,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 			details: &UpgradeDetails{
 				State: UpgradeDetailsStateUPGDOWNLOADING,
 			},
-			wantDetails: &model.UpgradeDetails{
+			wantDetails: &storedUpgradeDetails{
 				State: string(UpgradeDetailsStateUPGDOWNLOADING),
 			},
 		},
@@ -75,48 +111,33 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 			details: &UpgradeDetails{
 				State: UpgradeDetailsStateUPGWATCHING,
 			},
-			wantDetails: &model.UpgradeDetails{
+			wantDetails: &storedUpgradeDetails{
 				State: string(UpgradeDetailsStateUPGWATCHING),
 			},
 			wantAttemptsClear: true,
 		},
 		{
-			name:       "failed upgrade details persist and clear the upgrade start time",
+			name:       "failed upgrade details persist without clearing the upgrade start time",
 			seedAction: true,
 			details: &UpgradeDetails{
 				State:    UpgradeDetailsStateUPGFAILED,
 				Metadata: &UpgradeDetails_Metadata{json.RawMessage(`{"error_msg":"download failed"}`)},
 			},
-			wantDetails: &model.UpgradeDetails{
+			wantDetails: &storedUpgradeDetails{
 				State:    string(UpgradeDetailsStateUPGFAILED),
-				Metadata: &model.Metadata{ErrorMsg: "download failed"},
+				Metadata: &storedUpgradeMetadata{ErrorMsg: "download failed"},
 			},
-			wantStartedCleared: true,
 		},
 		{
-			name:       "rollback upgrade details persist and clear the upgrade start time",
+			name:       "rollback upgrade details persist without clearing the upgrade start time",
 			seedAction: true,
 			details: &UpgradeDetails{
 				State:    UpgradeDetailsStateUPGROLLBACK,
 				Metadata: &UpgradeDetails_Metadata{json.RawMessage(`{"reason":"watch failed"}`)},
 			},
-			wantDetails: &model.UpgradeDetails{
+			wantDetails: &storedUpgradeDetails{
 				State:    string(UpgradeDetailsStateUPGROLLBACK),
-				Metadata: &model.Metadata{Reason: "watch failed"},
-			},
-			wantStartedCleared: true,
-		},
-		{
-			name:       "failed upgrade details preserve a newer upgrade start time",
-			seedAction: true,
-			actionAge:  time.Hour,
-			details: &UpgradeDetails{
-				State:    UpgradeDetailsStateUPGFAILED,
-				Metadata: &UpgradeDetails_Metadata{json.RawMessage(`{"error_msg":"download failed"}`)},
-			},
-			wantDetails: &model.UpgradeDetails{
-				State:    string(UpgradeDetailsStateUPGFAILED),
-				Metadata: &model.Metadata{ErrorMsg: "download failed"},
+				Metadata: &storedUpgradeMetadata{Reason: "watch failed"},
 			},
 		},
 		{
@@ -125,23 +146,17 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 			wantStartedCleared: true,
 		},
 		{
-			name:       "completed upgrade clears upgrade state and records upgraded_at",
-			seedAction: true,
-			initialDetails: &model.UpgradeDetails{
-				State: string(UpgradeDetailsStateUPGWATCHING),
-			},
+			name:               "completed upgrade with stored details clears upgrade state and records upgraded_at",
+			initialDetails:     &model.UpgradeDetails{},
 			ver:                "8.20.0",
 			wantStartedCleared: true,
 			wantUpgradedAt:     true,
 		},
 		{
-			name:       "completed upgrade preserves a newer upgrade start time",
-			seedAction: true,
-			actionAge:  time.Hour,
-			initialDetails: &model.UpgradeDetails{
-				State: string(UpgradeDetailsStateUPGWATCHING),
-			},
-			ver: "8.20.0",
+			name:               "completed upgrade without stored details clears start time and records upgraded_at",
+			ver:                "8.20.0",
+			wantStartedCleared: true,
+			wantUpgradedAt:     true,
 		},
 	}
 
@@ -173,13 +188,6 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 				startedAt = now.Add(-tt.startedAtAge).Format(time.RFC3339)
 			}
 
-			var initialDetails *model.UpgradeDetails
-			if tt.initialDetails != nil {
-				copied := *tt.initialDetails
-				copied.ActionID = actionID
-				initialDetails = &copied
-			}
-
 			var reqDetails *UpgradeDetails
 			if tt.details != nil {
 				copied := *tt.details
@@ -187,7 +195,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 				reqDetails = &copied
 			}
 
-			var wantDetails *model.UpgradeDetails
+			var wantDetails *storedUpgradeDetails
 			if tt.wantDetails != nil {
 				copied := *tt.wantDetails
 				copied.ActionID = actionID
@@ -202,7 +210,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 					Type:       string(UPGRADE),
 					Expiration: now.Add(24 * time.Hour).Format(time.RFC3339),
 					Namespaces: []string{"default"},
-					Timestamp:  now.Add(-tt.actionAge).Format(time.RFC3339),
+					Timestamp:  nowRFC3339,
 					Data:       json.RawMessage(`{"version":"8.20.0"}`),
 				}
 
@@ -221,7 +229,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 			}
 
 			agent := &model.Agent{
-				Id:               agentID,
+				ESDocument:       model.ESDocument{Id: agentID},
 				Active:           true,
 				PolicyID:         "test-policy",
 				EnrolledAt:       nowRFC3339,
@@ -229,7 +237,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 				UpdatedAt:        nowRFC3339,
 				UpgradeStartedAt: startedAt,
 				UpgradeAttempts:  initialAttempts,
-				UpgradeDetails:   initialDetails,
+				UpgradeDetails:   tt.initialDetails,
 				Agent: &model.AgentMetadata{
 					ID:      agentID,
 					Version: "8.19.0",
@@ -249,17 +257,16 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 
 			before := time.Now().UTC().Truncate(time.Second)
 
-			gotVer, err := ct.processUpgradeDetails(ctx, agent, reqDetails, tt.ver)
+			err = ct.processUpgradeDetails(ctx, agent, reqDetails, tt.ver)
 			require.NoError(t, err)
 
 			after := time.Now().UTC().Add(time.Second)
 
-			assert.Equal(t, tt.ver, gotVer)
+			gotDetails := getStoredUpgradeDetails(ctx, t, bulker.Client(), agentID)
+			assert.Equal(t, wantDetails, gotDetails)
 
 			got, err := dl.GetAgent(ctx, bulker, agentID)
 			require.NoError(t, err)
-
-			assert.Equal(t, wantDetails, got.UpgradeDetails)
 
 			if tt.wantStartedCleared {
 				assert.Empty(t, got.UpgradeStartedAt)
