@@ -20,12 +20,10 @@ import (
 	"time"
 
 	"github.com/elastic/go-elasticsearch/v9"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
-	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
 )
 
@@ -168,7 +166,7 @@ func percentileMS(d []time.Duration, p float64) float64 {
 
 // BenchmarkOutputAPIKeyWriteSaturation drives 64 independent concurrent bulkers, each flushing
 // 16-update batches of painless-script updates (the write shape used by the output API key
-// paths: parkRetirementRecord, updateOutputAPIKeyRoles, persistNewOutputAPIKey, ...) against a
+// paths such as updateOutputAPIKeyRoles and persistNewOutputAPIKey) against a
 // single-primary-shard .fleet-agents index holding 1,024 ~2 KiB agent documents. It reports
 // Elasticsearch write thread-pool queueing, refresh/merge pressure and tail latency with and
 // without a forced refresh.
@@ -200,20 +198,20 @@ func BenchmarkOutputAPIKeyWriteSaturation(b *testing.B) {
 			ids := seedAgentsWithOutput(b, ctx, cli, dl.FleetAgents, outputName, numDocs)
 			b.Cleanup(func() { ftesting.CleanIndex(context.WithoutCancel(ctx), b, admin, dl.FleetAgents) })
 
+			// Construct the bulkers directly: ftesting.SetupBulk appends config defaults after
+			// the supplied options, which would override the flush settings below.
 			bulkers := make([]bulk.Bulk, numBulkers)
 			for i := range bulkers {
-				bulkers[i] = refreshBulk{
-					Bulk: ftesting.SetupBulk(ctx, b,
-						bulk.WithFlushThresholdCount(batchSize),
-						bulk.WithFlushInterval(50*time.Millisecond),
-						bulk.WithMaxPending(8),
-						bulk.WithBlockQueueSize(batchSize*4),
-					),
-					forceRefresh: mode.forceRefresh,
-				}
+				raw := bulk.NewBulker(ftesting.SetupES(ctx, b), nil,
+					bulk.WithFlushThresholdCount(batchSize),
+					bulk.WithFlushInterval(50*time.Millisecond),
+					bulk.WithMaxPending(8),
+					bulk.WithBlockQueueSize(batchSize*4),
+				)
+				go func() { _ = raw.Run(ctx) }()
+				bulkers[i] = refreshBulk{Bulk: raw, forceRefresh: mode.forceRefresh}
 			}
 
-			zlog := zerolog.Nop()
 			beforeIdx := fetchIndexStats(b, ctx, cli, dl.FleetAgents)
 			beforePool, err := fetchWritePoolStats(ctx, cli)
 			require.NoError(b, err)
@@ -246,7 +244,7 @@ func BenchmarkOutputAPIKeyWriteSaturation(b *testing.B) {
 
 			var (
 				ops       int64
-				recSeq    atomic.Int64
+				seq       atomic.Int64
 				latencies []time.Duration
 			)
 			for b.Loop() {
@@ -263,12 +261,17 @@ func BenchmarkOutputAPIKeyWriteSaturation(b *testing.B) {
 							var bwg sync.WaitGroup
 							for j, id := range agentIDs {
 								bwg.Go(func() {
-									// Unique record per call so every update changes the document.
-									rec := model.ToRetireAPIKeyIdsItems{
-										ID:        fmt.Sprintf("bench-retired-%d", recSeq.Add(1)),
-										RetiredAt: time.Now().UTC().Format(time.RFC3339),
+									// Overwrite a fixed-size field with a value that changes on every call so each
+									// update modifies the document without growing it, keeping the workload
+									// comparable across iterations and modes.
+									body, rerr := renderUpdatePainlessScript(outputName, map[string]any{
+										dl.FieldPolicyOutputPermissionsHash: fmt.Sprintf("bench-hash-%010d", seq.Add(1)),
+									})
+									if rerr != nil {
+										errs[j] = rerr
+										return
 									}
-									errs[j] = parkRetirementRecord(ctx, zlog, bulkers[i], id, outputName, rec)
+									errs[j] = bulkers[i].Update(ctx, dl.FleetAgents, id, body, bulk.WithRetryOnConflict(3))
 								})
 							}
 							bwg.Wait()
