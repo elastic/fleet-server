@@ -21,7 +21,7 @@ import (
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
 
-func TestFindAgent_NewModel(t *testing.T) {
+func TestGetAgent_NewModel(t *testing.T) {
 	ctx := testlog.SetLogger(t).WithContext(t.Context())
 
 	index, bulker := ftesting.SetupCleanIndex(ctx, t, FleetAgents)
@@ -60,8 +60,8 @@ func TestFindAgent_NewModel(t *testing.T) {
 		ctx, index, agentID, body, bulk.WithRefresh())
 	require.NoError(t, err)
 
-	agent, err := FindAgent(
-		ctx, bulker, QueryAgentByID, FieldID, agentID, WithIndexName(index))
+	agent, err := GetAgent(
+		ctx, bulker, agentID, WithIndexName(index))
 	require.NoError(t, err)
 
 	assert.Equal(t, agentID, agent.Id)

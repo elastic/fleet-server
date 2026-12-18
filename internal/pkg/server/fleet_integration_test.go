@@ -863,7 +863,7 @@ func Test_Agent_Enrollment_Id(t *testing.T) {
 	}()
 
 	// checking that old agent with enrollment id is deleted
-	agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, firstEnroll.Item.Id)
+	agent, err := dl.GetAgent(ctx, srv.bulker, firstEnroll.Item.Id)
 	t.Log(agent)
 	if err != nil {
 		t.Log("old agent not found as expected")
@@ -892,7 +892,7 @@ func Test_Agent_Enrollment_Id_Invalidated_API_key(t *testing.T) {
 	t.Log("Enroll the first agent with enrollment_id")
 	firstEnroll := EnrollAgent(t, ctx, srv, enrollBodyWEnrollmentID)
 
-	agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, firstEnroll.Item.Id)
+	agent, err := dl.GetAgent(ctx, srv.bulker, firstEnroll.Item.Id)
 	if err != nil {
 		t.Log("first agent not found")
 	}
@@ -920,7 +920,7 @@ func Test_Agent_Enrollment_Id_Invalidated_API_key(t *testing.T) {
 	}()
 
 	// checking that old agent with enrollment id is deleted
-	agent, err = dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, firstEnroll.Item.Id)
+	agent, err = dl.GetAgent(ctx, srv.bulker, firstEnroll.Item.Id)
 	t.Log(agent)
 	if err != nil {
 		t.Log("old agent not found as expected")
@@ -1067,7 +1067,7 @@ func Test_Agent_Id(t *testing.T) {
 	}
 
 	// checking that updated agent has the access key ID from the second agent
-	agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, firstEnroll.Item.Id)
+	agent, err := dl.GetAgent(ctx, srv.bulker, firstEnroll.Item.Id)
 	if err != nil {
 		t.Fatalf("could not find agent with id %s: %s", firstEnroll.Item.Id, err)
 	}
@@ -1615,7 +1615,7 @@ func Test_SmokeTest_Verify_v85Migrate(t *testing.T) {
 	require.Falsef(t, ok, "expected response to have no errors attribute, errors are present: %+v", ackObj)
 
 	// Update agent doc to have output key == ""
-	agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+	agent, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 	require.NoError(t, err)
 	outputNames := make([]string, 0, len(agent.Outputs))
 	for name := range agent.Outputs {

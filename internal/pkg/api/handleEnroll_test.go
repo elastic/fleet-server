@@ -123,9 +123,8 @@ func TestEnrollWithAgentID(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: make([]es.HitT, 0),
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		(*bulk.MgetResponseItem)(nil), es.ErrElasticNotFound)
 	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKey{
 			ID:  "1234",
@@ -162,13 +161,8 @@ func TestEnrollWithAgentIDExistingNonActive(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(`{"active":false,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234"}`),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(`{"active":false,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234"}`)}, nil)
 	bulker.On("Delete", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKey{
@@ -206,13 +200,8 @@ func TestEnrollWithAgentIDExistingActive_NotReplaceable(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234"}`),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234"}`)}, nil)
 	_, err := et._enroll(ctx, rb, zlog, req, "1234", []string{}, "8.9.0")
 	if !errors.Is(err, ErrAgentNotReplaceable) {
 		t.Fatal("should have got error ErrAgentNotReplaceable")
@@ -246,13 +235,8 @@ func TestEnrollWithAgentIDExistingActive_InvalidReplaceToken_Missing(t *testing.
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
 	source := fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234","replace_token":"%s"}`, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	_, err = et._enroll(ctx, rb, zlog, req, "1234", []string{}, "8.9.0")
 	if !errors.Is(err, ErrAgentNotReplaceable) {
 		t.Fatal("should have got error ErrAgentNotReplaceable")
@@ -288,13 +272,8 @@ func TestEnrollWithAgentIDExistingActive_InvalidReplaceToken_Mismatch(t *testing
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
 	source := fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234","replace_token":"%s"}`, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	_, err = et._enroll(ctx, rb, zlog, req, "1234", []string{}, "8.9.0")
 	if !errors.Is(err, ErrAgentNotReplaceable) {
 		t.Fatal("should have got error ErrAgentNotReplaceable")
@@ -330,13 +309,8 @@ func TestEnrollWithAgentIDExistingActive_WrongPolicy(t *testing.T) {
 	et, _ := NewEnrollerT(verCon, cfg, bulker, c)
 
 	source := fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"1234","replace_token":"%s"}`, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	_, err = et._enroll(ctx, rb, zlog, req, "5678", []string{}, "8.9.0")
 	if !errors.Is(err, ErrAgentNotReplaceable) {
 		t.Fatal("should have got error ErrAgentNotReplaceable")
@@ -393,13 +367,8 @@ func TestEnrollWithAgentIDExistingActive(t *testing.T) {
 
 	policyID := "my-policy#9.2"
 	source := fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"%s","replace_token":"%s"}`, policyID, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
 	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -462,13 +431,8 @@ func TestEnrollWithAgentIDExistingPendingUninstallClearsPending(t *testing.T) {
 	// unenroll ack (api_key empty, permissions_hash kept).
 	source := fmt.Sprintf(`{"active":true,"uninstall_pending":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"%s","replace_token":"%s",`+
 		`"outputs":{"default":{"type":"elasticsearch","api_key":"","api_key_id":"","permissions_hash":"oldhash"}}}`, policyID, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
 	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -523,13 +487,8 @@ func TestEnrollWithAgentIDExistingActive_VersionedPolicy(t *testing.T) {
 	// Agent document carries the version-specific policy ID; the enrollment key is
 	// bound to the base policy.
 	source := fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"8.9.0"},"type":"PERMANENT","policy_id":"my-policy#9.6","replace_token":"%s"}`, replaceHash)
-	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-		Hits: []es.HitT{{
-			ID:     "1234",
-			Index:  dl.FleetAgents,
-			Source: []byte(source),
-		}},
-	}, nil)
+	bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+		&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
 	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -625,6 +584,8 @@ func TestEnrollWithAgentIDExistingActive_UpgradedAt(t *testing.T) {
 					ReplaceToken: &replaceToken,
 				}
 				source = fmt.Sprintf(`{"active":true,"agent":{"id":"1234","version":"%s"},"type":"PERMANENT","policy_id":"my-policy","replace_token":"%s"}`, tt.storedVersion, replaceHash)
+				bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+					&bulk.MgetResponseItem{Source: []byte(source)}, nil)
 				bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&apikey.APIKeyMetadata{ID: "1234"}, nil)
 				bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			} else {
@@ -639,11 +600,11 @@ func TestEnrollWithAgentIDExistingActive_UpgradedAt(t *testing.T) {
 				}
 				// Agent found by enrollment-id has already checked in, so it is not deleted.
 				source = fmt.Sprintf(`{"active":true,"agent":{"id":"existing-id","version":"%s"},"type":"PERMANENT","policy_id":"my-policy","enrollment_id":"enrollment-123","last_checkin":"2024-01-01T00:00:00Z"}`, tt.storedVersion)
+				bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{ID: "1234", Index: dl.FleetAgents, Source: []byte(source)}},
+				}, nil)
 			}
 
-			bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
-				Hits: []es.HitT{{ID: "1234", Index: dl.FleetAgents, Source: []byte(source)}},
-			}, nil)
 			bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&apikey.APIKey{ID: "1234", Key: "1234"}, nil)
 			bulker.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
@@ -1059,4 +1020,76 @@ func TestValidateEnrollRequest(t *testing.T) {
 		assert.Equal(t, PERMANENT, req.Type)
 		assert.Equal(t, json.RawMessage(`{"elastic": {"agent": {"fips": true, "snapshot": false}}}`), req.Metadata.Local)
 	})
+}
+
+func TestCheckAgent(t *testing.T) {
+	errRead := errors.New("network down")
+	indexMissing := &es.ErrElastic{
+		Status: http.StatusNotFound,
+		Type:   "index_not_found_exception",
+		Reason: "no such index [.fleet-agents]",
+	}
+	tests := []struct {
+		name    string
+		source  []byte
+		readErr error
+		wantID  string
+		wantErr error
+	}{
+		{
+			name:    "a missing agent is not an error",
+			readErr: es.ErrElasticNotFound,
+		},
+		{
+			name:    "a missing agents index is not an error",
+			readErr: indexMissing,
+		},
+		{
+			name:    "a failed agent read is returned",
+			readErr: errRead,
+			wantErr: errRead,
+		},
+		{
+			name:   "an active agent is returned",
+			source: []byte(`{"active":true,"policy_id":"policy-1"}`),
+			wantID: "agent-1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			item := (*bulk.MgetResponseItem)(nil)
+			if tt.source != nil {
+				item = &bulk.MgetResponseItem{Source: tt.source}
+			}
+			bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+				Return(item, tt.readErr)
+
+			et := &EnrollerT{bulker: bulker}
+			agent, err := et._checkAgent(t.Context(), zerolog.Nop(), "agent-1")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantID, agent.Id)
+			if tt.wantID != "" {
+				assert.True(t, agent.Active)
+				assert.Equal(t, "policy-1", agent.PolicyID)
+			}
+		})
+	}
+}
+
+func TestCheckAgentInactiveAgentIsDeleted(t *testing.T) {
+	bulker := ftesting.NewMockBulk()
+	bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+		Return(&bulk.MgetResponseItem{Source: []byte(`{"active":false}`)}, nil)
+	bulker.On("Delete", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).Return(nil)
+
+	et := &EnrollerT{bulker: bulker}
+	agent, err := et._checkAgent(t.Context(), zerolog.Nop(), "agent-1")
+	require.NoError(t, err)
+	assert.Empty(t, agent.Id)
+	bulker.AssertCalled(t, "Delete", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything)
 }

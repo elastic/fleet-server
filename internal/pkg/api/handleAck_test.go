@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/rs/zerolog"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
@@ -1402,4 +1403,59 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 
 		bulker.AssertExpectations(t)
 	})
+}
+
+func TestIsAgentActive(t *testing.T) {
+	errRead := errors.New("network down")
+	indexMissing := &es.ErrElastic{
+		Status: http.StatusNotFound,
+		Type:   "index_not_found_exception",
+		Reason: "no such index [.fleet-agents]",
+	}
+	tests := []struct {
+		name    string
+		source  []byte
+		readErr error
+		want    bool
+	}{
+		{
+			name:   "an active agent is active",
+			source: []byte(`{"active":true}`),
+			want:   true,
+		},
+		{
+			name:   "an inactive agent is inactive",
+			source: []byte(`{"active":false}`),
+			want:   false,
+		},
+		{
+			name:    "a missing agent is treated as active",
+			readErr: es.ErrElasticNotFound,
+			want:    true,
+		},
+		{
+			name:    "a missing agents index is treated as active",
+			readErr: indexMissing,
+			want:    true,
+		},
+		{
+			name:    "a failed agent read is treated as active",
+			readErr: errRead,
+			want:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			item := (*bulk.MgetResponseItem)(nil)
+			if tt.source != nil {
+				item = &bulk.MgetResponseItem{Source: tt.source}
+			}
+			bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+				Return(item, tt.readErr)
+
+			got := isAgentActive(t.Context(), zerolog.Nop(), bulker, "agent-1")
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

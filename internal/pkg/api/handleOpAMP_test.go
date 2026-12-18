@@ -7,7 +7,9 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
 	"reflect"
 	"testing"
 	"testing/synctest"
@@ -25,6 +27,7 @@ import (
 	"github.com/elastic/beats/v7/pkg/redact"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
+	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/checkin"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
 	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
@@ -627,8 +630,8 @@ func TestHandleMessageAgentDisconnect(t *testing.T) {
 				agent := model.Agent{LastCheckinStatus: string(CheckinRequestStatusOnline)}
 				agentBytes, err := json.Marshal(agent)
 				require.NoError(t, err)
-				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
+				bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+					Return(&bulk.MgetResponseItem{Source: agentBytes}, nil)
 				return bulker
 			},
 			wantError: false,
@@ -637,8 +640,8 @@ func TestHandleMessageAgentDisconnect(t *testing.T) {
 			name: "unenrolled agent returns error",
 			getBulker: func(_ *testing.T) *ftesting.MockBulk {
 				bulker := ftesting.NewMockBulk()
-				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{Hits: []es.HitT{}}, nil)
+				bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+					Return((*bulk.MgetResponseItem)(nil), es.ErrElasticNotFound)
 				return bulker
 			},
 			wantError: true,
@@ -682,8 +685,8 @@ func TestHandleMessageAgentDisconnect(t *testing.T) {
 func mockBulkerOpAMPNewEnrollment(t *testing.T, apiKeyID string) *ftesting.MockBulk {
 	t.Helper()
 	bulker := ftesting.NewMockBulk()
-	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-		Return(&es.ResultT{Hits: []es.HitT{}}, nil)
+	bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+		Return((*bulk.MgetResponseItem)(nil), es.ErrElasticNotFound)
 	enrollKey := model.EnrollmentAPIKey{
 		APIKeyID: apiKeyID,
 		PolicyID: "policy-123",
@@ -704,8 +707,8 @@ func mockBulkerOpAMPExistingAgent(t *testing.T, lastCheckinStatus string) *ftest
 	agent := model.Agent{LastCheckinStatus: lastCheckinStatus}
 	agentBytes, err := json.Marshal(agent)
 	require.NoError(t, err)
-	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-		Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
+	bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+		Return(&bulk.MgetResponseItem{Source: agentBytes}, nil)
 	return bulker
 }
 
@@ -774,8 +777,8 @@ func mockBulkerOpAMPExistingAgentWithSequence(t *testing.T, sequenceNum int64) *
 	}
 	agentBytes, err := json.Marshal(agent)
 	require.NoError(t, err)
-	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-		Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
+	bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+		Return(&bulk.MgetResponseItem{Source: agentBytes}, nil)
 	return bulker
 }
 
@@ -846,8 +849,8 @@ func TestHandleMessageRequestInstanceUid(t *testing.T) {
 			getBulker: func(t *testing.T, enrolledDocID *string) *ftesting.MockBulk {
 				t.Helper()
 				bulker := ftesting.NewMockBulk()
-				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{Hits: []es.HitT{}}, nil)
+				bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+					Return((*bulk.MgetResponseItem)(nil), es.ErrElasticNotFound)
 				enrollKey := model.EnrollmentAPIKey{
 					APIKeyID: testAPIKeyID,
 					PolicyID: "policy-123",
@@ -1005,8 +1008,8 @@ func TestHandleMessageReenrollOldDocBehavior(t *testing.T) {
 			}
 			agentBytes, err := json.Marshal(agent)
 			require.NoError(t, err)
-			bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-				Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
+			bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+				Return(&bulk.MgetResponseItem{Source: agentBytes}, nil)
 
 			if tc.flags&uint64(protobufs.AgentToServerFlags_AgentToServerFlags_RequestInstanceUid) != 0 {
 				bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
@@ -1146,6 +1149,69 @@ func TestDecodeCapabilities(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := decodeCapabilities(tc.caps)
 			require.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
+func TestFindEnrolledAgent(t *testing.T) {
+	errRead := errors.New("network down")
+	indexMissing := &es.ErrElastic{
+		Status: http.StatusNotFound,
+		Type:   "index_not_found_exception",
+		Reason: "no such index [.fleet-agents]",
+	}
+	tests := []struct {
+		name      string
+		source    []byte
+		readErr   error
+		wantFound bool
+		wantErr   error
+	}{
+		{
+			name:    "a missing agent is not enrolled",
+			readErr: es.ErrElasticNotFound,
+		},
+		{
+			name:    "a missing agents index is not enrolled",
+			readErr: indexMissing,
+		},
+		{
+			name:    "a failed agent read is returned",
+			readErr: errRead,
+			wantErr: errRead,
+		},
+		{
+			name:      "an enrolled agent is returned",
+			source:    []byte(`{"active":false,"sequence_num":7}`),
+			wantFound: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			item := (*bulk.MgetResponseItem)(nil)
+			if tt.source != nil {
+				item = &bulk.MgetResponseItem{Source: tt.source}
+			}
+			bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+				Return(item, tt.readErr)
+
+			oa := &OpAMPT{bulk: bulker}
+			agent, err := oa.findEnrolledAgent(t.Context(), zerolog.Nop(), "agent-1")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				require.Nil(t, agent)
+				return
+			}
+			require.NoError(t, err)
+			if !tt.wantFound {
+				require.Nil(t, agent)
+				return
+			}
+			require.NotNil(t, agent)
+			require.Equal(t, "agent-1", agent.Id)
+			require.False(t, agent.Active)
+			require.Equal(t, int64(7), agent.SequenceNum)
 		})
 	}
 }
