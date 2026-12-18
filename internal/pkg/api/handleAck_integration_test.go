@@ -86,7 +86,7 @@ func TestHandleUpgrade(t *testing.T) {
 			event: UpgradeEvent{
 				ActionId: "upgrade-action-ok-with-details",
 			},
-			upgradeDetails:     &model.UpgradeDetails{ActionID: "upgrade-action-ok-with-details", State: "UPG_WATCHING"},
+			upgradeDetails:     &model.UpgradeDetails{},
 			wantStartedCleared: true,
 			wantUpgradedAt:     true,
 		},
@@ -109,7 +109,7 @@ func TestHandleUpgrade(t *testing.T) {
 			now := time.Now().UTC().Format(time.RFC3339)
 
 			agent := &model.Agent{
-				Id:               agentID,
+				ESDocument:       model.ESDocument{Id: agentID},
 				Active:           true,
 				EnrolledAt:       now,
 				LastCheckin:      now,
