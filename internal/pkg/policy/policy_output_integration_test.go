@@ -788,3 +788,65 @@ func TestPolicyOutputRetireOntoNonManagedSurvivor(t *testing.T) {
 
 	assert.NotContains(t, got.Outputs, "old-es", "stale entry must be removed from agent doc")
 }
+
+// TestPolicyOutputESPrepareUpdateKeyRoles verifies that when the output permissions hash changes
+// for an agent that already has an output API key, prepareElasticsearch updates the existing key's
+// roles in place (updateOutputAPIKeyRoles) and persists the new permissions hash on the agent doc
+// without rotating the key or parking a retirement record.
+func TestPolicyOutputESPrepareUpdateKeyRoles(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+	index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
+
+	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
+	agent, err := dl.FindAgent(
+		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	require.NoError(t, err)
+
+	output := Output{
+		Type: OutputTypeElasticsearch,
+		Name: "test output",
+		Role: &RoleT{Sha2: "hash-v1", Raw: TestPayload},
+	}
+	policyMap := map[string]map[string]any{"test output": {}}
+
+	// First prepare mints the API key.
+	require.NoError(t, output.prepareElasticsearch(ctx, zerolog.Nop(), bulker, bulker, &agent, policyMap, false, nil))
+
+	var created *model.PolicyOutput
+	ftesting.Retry(t, ctx, func(ctx context.Context) error {
+		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		if err != nil {
+			return err
+		}
+		o, ok := got.Outputs[output.Name]
+		if !ok || o.APIKeyID == "" {
+			return fmt.Errorf("output API key not yet on agent doc")
+		}
+		created = o
+		agent = got
+		return nil
+	}, ftesting.RetrySleep(time.Second))
+	require.Equal(t, "hash-v1", created.PermissionsHash)
+
+	// Second prepare with a different permissions hash takes the update-in-place path.
+	output.Role = &RoleT{Sha2: "hash-v2", Raw: TestPayload}
+	require.NoError(t, output.prepareElasticsearch(ctx, zerolog.Nop(), bulker, bulker, &agent, policyMap, false, nil))
+
+	ftesting.Retry(t, ctx, func(ctx context.Context) error {
+		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		if err != nil {
+			return err
+		}
+		o, ok := got.Outputs[output.Name]
+		if !ok {
+			return fmt.Errorf("output not found on agent doc")
+		}
+		if o.PermissionsHash != "hash-v2" {
+			return fmt.Errorf("permissions hash not yet updated, got %q", o.PermissionsHash)
+		}
+		assert.Equal(t, created.APIKeyID, o.APIKeyID, "API key must be updated in place, not rotated")
+		assert.Empty(t, o.ToRetireAPIKeyIds, "no retirement record expected when updating roles in place")
+		assert.Equal(t, OutputTypeElasticsearch, o.Type)
+		return nil
+	}, ftesting.RetrySleep(time.Second))
+}
