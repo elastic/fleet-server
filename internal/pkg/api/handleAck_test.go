@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,56 @@ func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
 
 	for n := 0; n < b.N; n++ {
 		makeUpdatePolicyBody(policyID, newRev)
+	}
+}
+
+func TestRevertUnenrollWinsBatch(t *testing.T) {
+	const token, stale, earlier, later = 9, 8, 10, 11
+	tests := []struct {
+		name             string
+		token            int64
+		revert, unenroll []int64 // _seq_no of the acknowledged actions
+		want             bool
+	}{
+		{name: "no revert", token: token, unenroll: []int64{earlier}, want: false},
+		{name: "stale revert is not eligible", token: token, revert: []int64{stale}, unenroll: []int64{earlier}, want: false},
+		{name: "only revert eligible", token: token, revert: []int64{earlier}, unenroll: []int64{stale}, want: true},
+		{name: "no unenroll", token: token, revert: []int64{earlier}, want: true},
+		{name: "newer revert wins", token: token, revert: []int64{later}, unenroll: []int64{earlier}, want: true},
+		{name: "newer unenroll wins", token: token, revert: []int64{earlier}, unenroll: []int64{later}, want: false},
+		{name: "the newest revert decides", token: token, revert: []int64{later, stale}, unenroll: []int64{earlier}, want: true},
+		{name: "no token recorded", revert: []int64{later}, unenroll: []int64{earlier}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var reverts, unenrolls transitionAcks
+			for i, seqNo := range tc.revert {
+				reverts.add(i, seqNo)
+			}
+			for i, seqNo := range tc.unenroll {
+				unenrolls.add(len(tc.revert)+i, seqNo)
+			}
+			assert.Equal(t, tc.want, revertUnenrollWinsBatch(&reverts, &unenrolls, tc.token))
+		})
+	}
+}
+
+func TestSupersedes(t *testing.T) {
+	tests := []struct {
+		name         string
+		seqNo, token int64
+		want         bool
+	}{
+		{name: "no token recorded", seqNo: 5, want: true},
+		{name: "no token recorded, first action document", seqNo: 0, want: true},
+		{name: "newer action", seqNo: 11, token: 10, want: true},
+		{name: "same action", seqNo: 10, token: 10, want: false},
+		{name: "older action", seqNo: 9, token: 10, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, supersedes(tc.seqNo, tc.token))
+		})
 	}
 }
 
@@ -152,6 +203,9 @@ type searchRequestFilter struct {
 	Term struct {
 		ActionID string `json:"action_id"`
 	} `json:"term"`
+	Terms struct {
+		Agents []string `json:"agents"`
+	} `json:"terms"`
 }
 
 type searchRequest struct {
@@ -174,6 +228,44 @@ func matchAction(tb testing.TB, actionID string) func(body []byte) bool {
 		}
 		return actionID == req.Query.Bool.Filter[0].Term.ActionID
 	}
+}
+
+// matchActionLookup matches the search for the action with the given ID: the
+// lookup of any of its documents when forAgent is false, or the lookup of its
+// document addressed to an agent when forAgent is true.
+func matchActionLookup(tb testing.TB, actionID string, forAgent bool) func(body []byte) bool {
+	return func(body []byte) bool {
+		tb.Helper()
+		var req searchRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			tb.Fatal(err)
+		}
+		filters := req.Query.Bool.Filter
+		if len(filters) == 0 || filters[0].Term.ActionID != actionID {
+			return false
+		}
+		addressed := len(filters) > 1 && len(filters[1].Terms.Agents) > 0
+		return addressed == forAgent
+	}
+}
+
+// expectAction serves the action with the given ID and type from the action
+// lookup and, for UNENROLL and REVERT_UNENROLL, the given _seq_no from the
+// lookup of the action's document addressed to the agent. Like FindAction, the
+// action lookup returns no _seq_no, so a test fails if the transitions are
+// ordered by it.
+func expectAction(t *testing.T, m *ftesting.MockBulk, actionID, actionType string, seqNo int64) {
+	t.Helper()
+	src := fmt.Sprintf(`{"action_id":%q,"type":%q}`, actionID, actionType)
+	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, actionID, false)), mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{Source: []byte(src)}},
+	}, nil)
+	if actionType != TypeUnenroll && actionType != TypeRevertUnenroll {
+		return
+	}
+	m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, actionID, true)), mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{SeqNo: seqNo, Source: []byte(fmt.Sprintf(`{"action_id":%q}`, actionID))}},
+	}, nil)
 }
 
 func TestHandleAckEvents(t *testing.T) {
@@ -422,8 +514,85 @@ func TestHandleAckEvents(t *testing.T) {
 							!strings.Contains(s, `"active"`) &&
 							strings.Contains(s, `"api_key":""`) &&
 							strings.Contains(s, `"api_key_id":""`) &&
-							strings.Contains(s, `"permissions_hash":"oldhash"`)
+							strings.Contains(s, `"permissions_hash":"oldhash"`) &&
+							// The cleared key is recorded so a retry can still revoke it.
+							strings.Contains(s, `"to_retire_api_key_ids":[{"id":"es-output-key-id","output_type":"elasticsearch"`)
 					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The UNENROLL state write landed but its response was lost, so the keys
+			// the write recorded were never revoked. The agent's retry of that
+			// UNENROLL finds it already applied (its _seq_no equals the token while
+			// the agent is pending) and revokes the recorded keys and deletes their
+			// secrets. The agent document is not written again; an unexpected Update
+			// call fails the test.
+			name: "retry of the applied unenroll revokes the recorded output keys",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         true,
+				UninstallTransitionSeqNo: 10,
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+						ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{{
+							ID:         "es-output-key-id",
+							SecretID:   "es-output-secret-id",
+							OutputType: policy.OutputTypeElasticsearch,
+						}},
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`), // the applied UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 10)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("APIKeyInvalidate", mock.Anything, []string{"es-output-key-id"}).Return(nil).Once()
+				m.On("DeleteSecret", mock.Anything, "es-output-secret-id").Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The output keys are revoked only after the agent document stops
+			// referencing them. When the pending-uninstall write fails nothing may be
+			// revoked, so the document never points at a revoked key that a later
+			// forced resend could reuse. An unexpected APIKeyInvalidate call fails the
+			// test.
+			name: "unenroll state write failure does not revoke output keys",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+				LocalMetadata:  json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						APIKey:          "es-output-key",
+						APIKeyID:        "es-output-key-id",
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`), // an UNENROLL action
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 10)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
+				// No APIKeyInvalidate mock: nothing may be revoked when the write fails.
 				return m
 			},
 		},
@@ -516,6 +685,542 @@ func TestHandleAckEvents(t *testing.T) {
 						return strings.Contains(s, `"active":false`) &&
 							strings.Contains(s, `"uninstalled_at"`) &&
 							strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// REVERT_UNENROLL for a pending-uninstall agent undoes the unenroll: it
+			// clears uninstall_pending and uninstall_pending_since so the agent resumes
+			// normal operation. Credentials are not touched: the access key is kept
+			// throughout and the output keys are regenerated when the forced resend
+			// prepares the policy, so no APIKeyInvalidate call must happen; an
+			// unexpected one fails the test.
+			name: "revert unenroll action clears pending-uninstall state",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				UninstallPending: true,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a REVERT_UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The update clears the pending-uninstall state without deactivating
+				// the agent. uninstall_pending_since is explicitly nulled.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":false`) &&
+							strings.Contains(s, `"uninstall_pending_since":null`) &&
+							// resets the revision so the check-ins re-send the policy
+							strings.Contains(s, `"policy_revision_idx":0`) &&
+							!strings.Contains(s, `"active"`) &&
+							!strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A terminal UNINSTALL in the same batch takes precedence over a
+			// REVERT_UNENROLL: the agent is invalidated and deactivated, and the revert
+			// is skipped so it does not reset the policy revision of an inactive agent.
+			// A second update for the revert would be unmatched and fail the test.
+			name: "batch with revert and terminal uninstall takes terminal path only",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: true,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // REVERT_UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // UNINSTALL
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "REVERT_UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNINSTALL", 0)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"active":false`) &&
+							strings.Contains(s, `"uninstalled_at"`) &&
+							!strings.Contains(s, `"policy_revision_idx"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// The opening UNENROLL's state write failed, so the agent is still
+			// non-pending in Elasticsearch, but the agent applied the UNENROLL and
+			// stopped its components; it retries that ack separately, so the
+			// REVERT_UNENROLL arrives first. The REVERT_UNENROLL must force a policy
+			// resend so the agent restarts its components, and record its _seq_no as
+			// the episode token so the late-retried UNENROLL cannot reopen the episode.
+			name: "revert for a non-pending agent forces a resend and records the episode token",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a REVERT_UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_transition_seq_no":11`) &&
+							strings.Contains(s, `"policy_revision_idx":0`) &&
+							strings.Contains(s, `"uninstall_pending":false`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A REVERT_UNENROLL that predates the current pending-uninstall episode is a
+			// stale replay (the agent was unenrolled, reverted, and unenrolled
+			// again). It must NOT clear the newer pending state. No Update must run;
+			// an unexpected Update call fails the test.
+			name: "stale revert predating the current pending episode is ignored",
+			agent: &model.Agent{
+				Id:                    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                 &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:        "access-key-id",
+				UninstallPending:      true,
+				UninstallPendingSince: "2026-12-09T10:00:00Z",
+				// Episode token: the opening UNENROLL action's _seq_no.
+				UninstallTransitionSeqNo: 10,
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a stale REVERT_UNENROLL action older than the current episode
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update mock: a stale revert must not touch the agent document.
+				return m
+			},
+		},
+		{
+			// The UNENROLL action exists, but none of its documents (the batches of a
+			// bulk action) addresses this agent, so there is no _seq_no to order it
+			// by. The ack is not found, as for an unknown action, and neither the
+			// action result nor the agent document is written.
+			name: "unenroll with no action document addressed to the agent is not found",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"
+			    }`),
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusNotFound)}),
+			err: &HTTPError{Status: http.StatusNotFound},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", false)), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`)}},
+				}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", true)), mock.Anything).Return(&es.ResultT{}, nil)
+				// No Create or Update mock: nothing may be written.
+				return m
+			},
+		},
+		{
+			// The lookup of the UNENROLL action document addressed to the agent fails.
+			// The ack fails so the agent retries it, and neither the action result
+			// nor the agent document is written.
+			name: "unenroll ack fails when the action document addressed to the agent cannot be looked up",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"
+			    }`),
+			}},
+			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", false)), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`)}},
+				}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchActionLookup(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731", true)), mock.Anything).Return(&es.ResultT{}, errors.New("network error"))
+				// No Create or Update mock: nothing may be written.
+				return m
+			},
+		},
+		{
+			// A stale UNENROLL replay arriving after a REVERT_UNENROLL (the agent
+			// already left pending uninstall) must NOT re-open a new episode and
+			// invalidate the freshly minted output keys. The episode token (set by the
+			// earlier REVERT_UNENROLL) is newer than this UNENROLL action, so it is
+			// ignored. No Update must run; an unexpected Update call fails the test.
+			name: "stale unenroll replay after revert is ignored",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // set by the prior REVERT_UNENROLL
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a stale UNENROLL action older than the last transition
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 9)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update mock: a stale unenroll replay must not touch the agent.
+				return m
+			},
+		},
+		{
+			// After a REVERT_UNENROLL the agent may stop advertising "uninstallable"
+			// (for example when remote uninstall is disabled in its policy). A
+			// delayed retry of the original UNENROLL ack must still be ignored as
+			// stale rather than take the legacy path and revoke the credentials of
+			// the reactivated agent. No Update or API key invalidation must run.
+			name: "stale unenroll replay after revert is ignored when the agent no longer advertises uninstallable",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":false}}}`),
+				UninstallTransitionSeqNo: 10, // set by the prior REVERT_UNENROLL
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a stale UNENROLL action older than the last transition
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "UNENROLL", 9)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update or APIKeyInvalidate mock: the agent must not be touched.
+				return m
+			},
+		},
+		{
+			// A stale REVERT_UNENROLL retry in the same batch as a fresh one is
+			// ignored, so when the fresh revert's state update fails only the fresh
+			// ack is failed; the stale one stays successful and is not retried.
+			name: "stale revert is not failed along with a fresh revert whose update fails",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         true,
+				UninstallPendingSince:    "2026-12-09T10:00:00Z",
+				UninstallTransitionSeqNo: 10,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "3b12dcd8-bde0-4045-92dc-c4b27668d739"}`)}, // stale REVERT_UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // fresh REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusOK),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "3b12dcd8-bde0-4045-92dc-c4b27668d739", "REVERT_UNENROLL", 9)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
+				return m
+			},
+		},
+		{
+			// In a completed unenroll-then-revert pair, a failure applying the
+			// state transition must fail BOTH acks so the agent (which retries only
+			// failed items) retries the whole pair, rather than leaving the UNENROLL
+			// marked success and only the REVERT_UNENROLL retried.
+			name: "state update failure fails both acks of the pair",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusInternalServerError),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The revert state update fails; both acks must be marked failed.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("es update failed"))
+				return m
+			},
+		},
+		{
+			// In a completed unenroll-then-revert pair, a failure to RECORD one half's
+			// action result must also fail the other half and apply no transition, so
+			// the agent (which retries only failed items) retries the whole pair rather
+			// than acting on a partially-recorded transition. Here the REVERT_UNENROLL
+			// result write fails; the UNENROLL result write succeeds but its ack must
+			// still be failed, and no state Update may happen.
+			name: "result write failure for one half fails both acks of the pair",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusInternalServerError),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				// The REVERT_UNENROLL result write (id "<action>:<agent>") fails; the
+				// UNENROLL result write succeeds.
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update: a split pair applies no transition.
+				return m
+			},
+		},
+		{
+			// The mirror case: the UNENROLL result write fails, so the successfully
+			// recorded REVERT_UNENROLL must be failed too and no state Update may
+			// happen.
+			name: "unenroll result write failure fails both acks of the pair",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusInternalServerError),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "1b12dcd8-bde0-4045-92dc-c4b27668d731:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// No Update: a split pair applies no transition.
+				return m
+			},
+		},
+		{
+			// A REVERT_UNENROLL the agent reported as failed is never applied, so a
+			// failure to record its error result must not block the successful UNENROLL
+			// in the same batch: the agent still enters pending uninstall.
+			name: "result write failure for a failed revert does not block the unenroll",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)},                  // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733", "error": "boom"}`)}, // failed REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusOK),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							strings.Contains(s, `"uninstall_transition_seq_no":10`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A stale REVERT_UNENROLL (not newer than the episode token) is ignored, so
+			// a failure to record its result must not block a fresh UNENROLL in the same
+			// batch: the agent still enters pending uninstall.
+			name: "result write failure for a stale revert does not block a fresh unenroll",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // token from a prior episode
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // fresh UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // stale REVERT_UNENROLL
+			},
+			res: newAckResponse(true, []AckResponseItem{
+				newAckResponseItem(http.StatusOK),
+				newAckResponseItem(http.StatusInternalServerError),
+			}),
+			err: &HTTPError{Status: http.StatusInternalServerError},
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
+				m.On("Create", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(id string) bool {
+						return strings.HasPrefix(id, "2b12dcd8-bde0-4045-92dc-c4b27668d733:")
+					}), mock.Anything, mock.Anything).Return("", errors.New("network error"))
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							strings.Contains(s, `"uninstall_transition_seq_no":11`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A batch with a fresh UNENROLL and a stale REVERT_UNENROLL retry (appearing
+			// last). The stale REVERT_UNENROLL does not supersede the episode token, so
+			// it must not win the selection or hide the UNENROLL: the agent enters
+			// pending uninstall and the token advances to the UNENROLL action's _seq_no.
+			name: "stale revert retry does not hide a fresh unenroll",
+			agent: &model.Agent{
+				Id:                       "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:                    &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:           "access-key-id",
+				LocalMetadata:            json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending:         false,
+				UninstallTransitionSeqNo: 10, // token from a prior episode
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // fresh UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // stale REVERT_UNENROLL retry
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 11)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 9)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The UNENROLL wins: the agent enters pending uninstall and the token
+				// advances to the UNENROLL action's _seq_no.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							strings.Contains(s, `"uninstall_transition_seq_no":11`) &&
+							!strings.Contains(s, `"policy_revision_idx"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A capable agent that is not yet pending uninstall acks UNENROLL followed
+			// by REVERT_UNENROLL in a single request. The newer REVERT_UNENROLL wins, so
+			// the agent must not be left pending uninstall, and the policy must be
+			// re-sent so the agent restarts the components it stopped for the
+			// UNENROLL: the update clears pending (idempotent) and resets the policy
+			// revision, without deactivating the agent.
+			name: "batch with unenroll then revert re-sends the policy and is not left pending",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: false,
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // REVERT_UNENROLL
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				expectAction(t, m, "1b12dcd8-bde0-4045-92dc-c4b27668d731", "UNENROLL", 10)
+				expectAction(t, m, "2b12dcd8-bde0-4045-92dc-c4b27668d733", "REVERT_UNENROLL", 11)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// The revert clears pending (idempotent) and forces a policy
+				// resend; it must not deactivate the agent.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":false`) &&
+							strings.Contains(s, `"policy_revision_idx":0`) &&
+							!strings.Contains(s, `"active"`) &&
+							!strings.Contains(s, `"unenrolled_at"`)
 					}), mock.Anything).Return(nil).Once()
 				return m
 			},
@@ -1402,4 +2107,43 @@ func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 
 		bulker.AssertExpectations(t)
 	})
+}
+
+func TestHandlePolicyChangeAfterRevertUnenroll(t *testing.T) {
+	const policyID = "policy1"
+	tests := []struct {
+		name                  string
+		token                 int64
+		rev                   int64
+		ignoreCheckinPolicyID bool
+		wantUpdate            bool
+	}{
+		// The revision reset by a REVERT_UNENROLL must not be restored by an ack
+		// before the agent reports the re-sent policy at check-in.
+		{name: "ignored after a revert reset the revision", token: 11, rev: 0, wantUpdate: false},
+		{name: "applied for an agent that never unenrolled", token: 0, rev: 0, wantUpdate: true},
+		{name: "applied once the agent reported a revision", token: 11, rev: 1, wantUpdate: true},
+		// The check-in records no revision, so only the ack can stop the resend.
+		{name: "applied after a revert with ignore_checkin_policy_id", token: 11, rev: 0, ignoreCheckinPolicyID: true, wantUpdate: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			if tc.wantUpdate {
+				bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
+			}
+			cfg := &config.Server{Features: config.FeatureFlags{IgnoreCheckinPolicyID: tc.ignoreCheckinPolicyID}}
+			ack := &AckT{cfg: cfg, bulk: bulker}
+			agent := &model.Agent{
+				Id:                       "agent-id",
+				PolicyID:                 policyID,
+				PolicyRevisionIdx:        tc.rev,
+				UninstallTransitionSeqNo: tc.token,
+			}
+
+			err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), agent, "policy:"+policyID+":2")
+			require.NoError(t, err)
+			bulker.AssertExpectations(t)
+		})
+	}
 }

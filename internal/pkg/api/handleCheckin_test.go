@@ -210,6 +210,11 @@ func TestConvertActionData(t *testing.T) {
 		expect: Action_Data{},
 		hasErr: false,
 	}, {
+		name:   "revert unenroll action (no data)",
+		aType:  REVERTUNENROLL,
+		expect: Action_Data{},
+		hasErr: false,
+	}, {
 		name:   "restart action",
 		aType:  RESTART,
 		expect: Action_Data{},
@@ -376,6 +381,9 @@ func TestFilterActions(t *testing.T) {
 		}, {
 			ActionID: "3456",
 			Type:     "UNINSTALL",
+		}, {
+			ActionID: "7890",
+			Type:     "REVERT_UNENROLL",
 		}},
 		resp: []model.Action{{
 			ActionID: "1234",
@@ -389,6 +397,9 @@ func TestFilterActions(t *testing.T) {
 		}, {
 			ActionID: "3456",
 			Type:     "UNINSTALL",
+		}, {
+			ActionID: "7890",
+			Type:     "REVERT_UNENROLL",
 		}},
 	}, {
 		name: "filter POLICY_CHANGE action",
