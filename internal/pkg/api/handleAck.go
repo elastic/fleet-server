@@ -367,7 +367,11 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 	// Convert ack event to action result document
 	acr := eventToActionResult(agent.Id, action.Type, action.Namespaces, ev)
 
+<<<<<<< HEAD
 	// Save action result document
+=======
+	// Save action result document.
+>>>>>>> 1736148 (Remove forced refresh from policy and action-result acks (#8521))
 	if err := dl.CreateActionResult(ctx, ack.bulk, acr); err != nil {
 		zlog.Error().Err(err).Str(ecs.AgentID, agent.Agent.ID).Str(ecs.ActionID, action.Id).Msg("create action result")
 		return err
@@ -529,7 +533,6 @@ func (ack *AckT) updateAgentDoc(ctx context.Context,
 		dl.FleetAgents,
 		agentID,
 		body,
-		bulk.WithRefresh(),
 		bulk.WithRetryOnConflict(3),
 	)
 
