@@ -229,7 +229,7 @@ func TestCheckinProcessUpgradeDetails(t *testing.T) {
 			}
 
 			agent := &model.Agent{
-				ESDocument:       model.ESDocument{Id: agentID},
+				Id:               agentID,
 				Active:           true,
 				PolicyID:         "test-policy",
 				EnrolledAt:       nowRFC3339,
