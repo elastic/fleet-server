@@ -46,7 +46,7 @@ func init() {
 	}
 }
 
-func SetupES(ctx context.Context, t *testing.T) *elasticsearch.Client {
+func SetupES(ctx context.Context, t testing.TB) *elasticsearch.Client {
 	t.Helper()
 
 	cli, err := es.NewClient(ctx, &defaultCfg, false)
@@ -57,7 +57,7 @@ func SetupES(ctx context.Context, t *testing.T) *elasticsearch.Client {
 	return cli
 }
 
-func SetupBulk(ctx context.Context, t *testing.T, opts ...bulk.BulkOpt) bulk.Bulk {
+func SetupBulk(ctx context.Context, t testing.TB, opts ...bulk.BulkOpt) bulk.Bulk {
 	t.Helper()
 
 	cli := SetupES(ctx, t)
@@ -86,7 +86,7 @@ func SetupIndexWithBulk(ctx context.Context, t *testing.T, mapping string, opts 
 	return index, bulker
 }
 
-func SetupCleanIndex(ctx context.Context, t *testing.T, index string, opts ...bulk.BulkOpt) (string, bulk.Bulk) {
+func SetupCleanIndex(ctx context.Context, t testing.TB, index string, opts ...bulk.BulkOpt) (string, bulk.Bulk) {
 	bulker := SetupBulk(ctx, t, opts...)
 
 	CleanIndex(ctx, t, bulker, index)
@@ -94,7 +94,7 @@ func SetupCleanIndex(ctx context.Context, t *testing.T, index string, opts ...bu
 	return index, bulker
 }
 
-func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index string) string {
+func CleanIndex(ctx context.Context, t testing.TB, bulker bulk.Bulk, index string) string {
 	t.Helper()
 
 	tmpl := dsl.NewTmpl()
