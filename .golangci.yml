@@ -79,6 +79,8 @@ linters:
       # Forbid the following identifiers
       forbid:
         - pattern: fmt.Print.* # too much log noise
+        - pattern: ^bulk\.WithRefresh$
+          msg: "Use only when a caller needs immediate _search visibility because forced refreshes saturate system_write and increase segment merges"
       # Exclude godoc examples from forbidigo checks.  Default is true.
       exclude-godoc-examples: true
 
