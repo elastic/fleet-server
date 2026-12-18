@@ -23,7 +23,7 @@ Review important information about the  8.19.27 release.
 
 
 
-* Update Go to 1.27.4. https://github.com/elastic/fleet-server/pull/8247[#8247] 
+* Update Go to 1.27.5. https://github.com/elastic/fleet-server/pull/8456[#8456] 
 * Build FIPS artifacts with the native Go FIPS 140-3 module instead of Microsoft Go and OpenSSL, so they no longer use the OpenSSL FIPS provider or OpenSSL configuration. https://github.com/elastic/fleet-server/pull/8471[#8471] https://github.com/elastic/fleet-server/issues/8457[#8457]
 
 

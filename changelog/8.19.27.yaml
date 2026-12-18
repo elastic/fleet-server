@@ -1,11 +1,12 @@
 version: 8.19.27
 entries:
     - kind: enhancement
-      summary: Update Go to 1.27.4
+      summary: Update Go to 1.27.5
       description: ""
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8247
+        - https://github.com/elastic/fleet-server/pull/8456
       impact: ""
       action: ""
       timestamp: 1794821809
