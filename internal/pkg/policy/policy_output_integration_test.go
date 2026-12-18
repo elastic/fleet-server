@@ -808,6 +808,10 @@ func TestPolicyOutputESPrepareUpdateKeyRoles(t *testing.T) {
 	}, ftesting.RetrySleep(time.Second))
 	require.Equal(t, "hash-v1", created.PermissionsHash)
 
+	// APIKeyCreate does not refresh the security index; wait for the key to be visible before
+	// the second prepare reads its roles.
+	ftesting.VerifyAPIKeyInvalidated(t, ctx, ftesting.LocalESURL(), created.APIKeyID, false)
+
 	// Second prepare with a different permissions hash takes the update-in-place path.
 	output.Role = &RoleT{Sha2: "hash-v2", Raw: TestPayload}
 	require.NoError(t, output.prepareElasticsearch(ctx, zerolog.Nop(), bulker, bulker, &agent, policyMap, false, nil))
