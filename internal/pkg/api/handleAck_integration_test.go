@@ -275,9 +275,13 @@ func TestHandleActionResultNonUpgrade(t *testing.T) {
 	// .fleet-actions-results is a data stream, so documents cannot be read by ID. Force a refresh from the
 	// test (the code under test does not) and confirm the result document was created.
 	cli := bulker.Client()
-	res, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(dl.FleetActionsResults))
+	res, err := cli.Indices.Refresh(
+		cli.Indices.Refresh.WithContext(ctx),
+		cli.Indices.Refresh.WithIndex(dl.FleetActionsResults),
+	)
 	require.NoError(t, err)
-	_ = res.Body.Close()
+	assert.NoError(t, res.Body.Close())
+	require.False(t, res.IsError())
 
 	query := fmt.Sprintf(`{"query":{"ids":{"values":[%q]}}}`, actionID+":"+agentID)
 	hits, err := bulker.Search(ctx, dl.FleetActionsResults, []byte(query))
