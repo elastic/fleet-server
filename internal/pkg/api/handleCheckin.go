@@ -674,17 +674,17 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, agent *model.Agent, details *UpgradeDetails) (*model.Action, error) {
 	action, ok := ct.cache.GetAction(details.ActionId)
 	if !ok {
-		actions, err := dl.FindAction(vCtx, ct.bulker, details.ActionId)
-		if err != nil {
-			vSpan.End()
-			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
-		}
-		if len(actions) == 0 {
+		var err error
+		action, err = dl.FindAction(vCtx, ct.bulker, details.ActionId)
+		if errors.Is(err, dl.ErrNotFound) {
 			vSpan.End()
 			zerolog.Ctx(vCtx).Warn().Msgf("upgrade_details no action for id %q found (agent id %q)", details.ActionId, agent.Agent.ID)
 			return nil, nil
 		}
-		action = actions[0]
+		if err != nil {
+			vSpan.End()
+			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
+		}
 		ct.cache.SetAction(action)
 	}
 	vSpan.End()
@@ -1780,11 +1780,15 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 
 	// Update API keys if the policy has changed, or if the revision differs.
 	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
+		// Retirement is gated on the revision the agent reports it is running, not on
+		// revisionIDX (which may have been reset to RevisionForce above) nor on the
+		// agent doc's policy_revision_idx (which lags behind buffered check-in writes).
+		reportedRev := *req.PolicyRevisionIdx
 		for outputName, output := range agent.Outputs {
 			if output.APIKeyID == "" && len(output.ToRetireAPIKeyIds) == 0 {
 				continue
 			}
-			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
+			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, policyID, reportedRev, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
 				// Only returns ErrUpdatingInactiveAgent
 				return 0, nil, err
 			}
