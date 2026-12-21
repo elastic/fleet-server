@@ -2454,8 +2454,9 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	t.Run("reported revision reaching the parking revision retires the key", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
-		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return([]string{"key1"}, nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 
 		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
 		require.NoError(t, err)
@@ -2466,8 +2467,9 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	t.Run("reported revision ahead of the monitor forces a resend and still retires the key", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
-		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return([]string{"key1"}, nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 
 		revIDX, opts, err := newCheckin(bulker, 2).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
 		require.NoError(t, err)

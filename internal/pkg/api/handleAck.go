@@ -590,9 +590,7 @@ func removeRetiredAPIKeyRecords(ctx context.Context,
 	agentID, outputName string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems,
 	invalidatedIDs, deletedSecretIDs []string) {
-	if outputName == "" {
-		return
-	}
+
 	ids := make([]string, 0, len(toRetireAPIKeyIDs))
 	for _, k := range toRetireAPIKeyIDs {
 		if !slices.Contains(invalidatedIDs, k.ID) {
@@ -607,7 +605,6 @@ func removeRetiredAPIKeyRecords(ctx context.Context,
 		return
 	}
 
-	// Only the processed records are removed, so that records parked by a concurrent check-in are kept.
 	body, err := json.Marshal(map[string]any{
 		"script": map[string]any{
 			"lang": "painless",

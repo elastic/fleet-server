@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1053,6 +1054,8 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 	remoteBulker.AssertExpectations(t)
 }
 
+// If fleet restarts, we may need to build new remote bulker for the output to ensure we invalidate unused API keys.
+// In those scenarios, we need to ensure secret references are resolved.
 func TestInvalidateAPIKeysResolveOutputSecrets(t *testing.T) {
 	toRetire := []model.ToRetireAPIKeyIdsItems{{
 		ID:     "toRetire1",
@@ -1442,6 +1445,77 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 	})
 }
 
+// TestHandleAckForPolicyChangeGatesRetirementOnAckedRevision checks that the ack path gates on the
+// acked revision rather than the agent doc's stored revision, which is only advanced afterwards.
+// Records parked by a previous policy or predating the revision fields are retired on any ack.
+func TestHandleAckForPolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
+	const policyID = "policy1"
+	newAgent := func() *model.Agent {
+		return &model.Agent{
+			Id:                "agent-id",
+			PolicyID:          policyID,
+			PolicyRevisionIdx: 1,
+			Outputs: map[string]*model.PolicyOutput{
+				"default": {
+					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
+						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
+						{ID: "reassigned", PolicyID: "policy0", RevisionIdx: 9},
+						{ID: "legacy", SecretID: "secret-legacy"},
+					},
+				},
+			},
+		}
+	}
+	// recordsRemoved matches the agent update that removes the given retirement records.
+	recordsRemoved := func(ids ...string) any {
+		return mock.MatchedBy(func(body []byte) bool {
+			var req struct {
+				Script struct {
+					Params struct {
+						IDs []string `json:"ids"`
+					} `json:"params"`
+				} `json:"script"`
+			}
+			return json.Unmarshal(body, &req) == nil && slices.Equal(req.Script.Params.IDs, ids)
+		})
+	}
+	revisionAdvanced := mock.MatchedBy(func(body []byte) bool {
+		return strings.Contains(string(body), dl.FieldPolicyRevisionIdx)
+	})
+
+	t.Run("ack for an intermediate revision keeps the key parked by a later revision", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"reassigned", "legacy"}).Return([]string{"reassigned", "legacy"}, nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", recordsRemoved("reassigned", "legacy"), mock.Anything).Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", revisionAdvanced, mock.Anything).Return(nil).Once()
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handleAckForPolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":2")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "secret1")
+	})
+
+	t.Run("ack for the parking revision retires the key before the doc revision is advanced", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "reassigned", "legacy"}).Return([]string{"key1", "reassigned", "legacy"}, nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", recordsRemoved("key1", "reassigned", "legacy"), mock.Anything).Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", revisionAdvanced, mock.Anything).Return(nil).Once().NotBefore(invalidate)
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handleAckForPolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":3")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+	})
+}
+
 func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 	// captureRemovedIDs records the IDs that agent update scripts remove from the default output.
 	captureRemovedIDs := func(t *testing.T, bulker *ftesting.MockBulk) *[]string {
@@ -1482,6 +1556,29 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 
 		assert.Equal(t, []string{"key1", "key2"}, *removedIDs)
 		bulker.AssertExpectations(t)
+	})
+
+	t.Run("removes only records that are due for the applied revision", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		due := []string{"parkedEarlier", "parkedNow", "reassigned", "legacy"}
+		bulker.On("APIKeyInvalidate", mock.Anything, due).Return(due, nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-now").Return(nil).Once()
+		removedIDs := captureRemovedIDs(t, bulker)
+
+		toRetire := []model.ToRetireAPIKeyIdsItems{
+			{ID: "parkedEarlier", PolicyID: "policy1", RevisionIdx: 1},
+			{ID: "parkedNow", SecretID: "secret-now", PolicyID: "policy1", RevisionIdx: 2},
+			{ID: "parkedLater", SecretID: "secret-later", PolicyID: "policy1", RevisionIdx: 3},
+			{ID: "reassigned", PolicyID: "policy0", RevisionIdx: 9},
+			{ID: "legacy"},
+		}
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 2, "", "", toRetire, "default")
+		require.NoError(t, err)
+
+		assert.Equal(t, due, *removedIDs)
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "secret-later")
 	})
 
 	t.Run("keeps records when invalidation fails", func(t *testing.T) {

@@ -327,15 +327,7 @@ func (p *Output) prepareWithoutAPIKey(
 	// park a retirement record on this entry and clear the active key fields. The entry
 	// persists so the ack/checkin gate can retire the key — the same deferred pattern used
 	// by retireRemovedOutputs for surviving outputs.
-	retiring := model.ToRetireAPIKeyIdsItems{
-		ID:         prev.APIKeyID,
-		RetiredAt:  time.Now().UTC().Format(time.RFC3339),
-		Output:     p.Name,
-		OutputType: prev.Type,
-	}
-	if secretID, ok := secret.ParseSecretReference(prev.APIKey); ok {
-		retiring.SecretID = secretID
-	}
+	retiring := p.newRetirementRecord(p.Name, prev)
 	fields := map[string]any{
 		dl.FieldPolicyOutputToRetireAPIKeyIDs: retiring,
 		dl.FieldPolicyOutputAPIKeyID:          "",
