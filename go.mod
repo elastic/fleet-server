@@ -14,7 +14,7 @@ require (
 	github.com/elastic/go-ucfg v0.9.3
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-chi/chi/v5 v5.5.0
-	github.com/go-git/go-git/v5 v5.19.4
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/go-github/v68 v68.0.0
@@ -25,7 +25,7 @@ require (
 	github.com/mailru/easyjson v0.9.2
 	github.com/miolini/datacounter v1.0.3
 	github.com/oapi-codegen/runtime v1.6.0
-	github.com/open-telemetry/opamp-go v0.25.0
+	github.com/open-telemetry/opamp-go v0.26.0
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rs/xid v1.6.0
