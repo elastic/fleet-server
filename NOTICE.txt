@@ -2407,11 +2407,11 @@ Contents of probable licence file $GOMODCACHE/github.com/oapi-codegen/runtime@v1
 
 --------------------------------------------------------------------------------
 Dependency : github.com/open-telemetry/opamp-go
-Version: v0.25.0
+Version: v0.26.0
 Licence type (autodetected): Apache-2.0
 --------------------------------------------------------------------------------
 
-Contents of probable licence file $GOMODCACHE/github.com/open-telemetry/opamp-go@v0.25.0/LICENSE:
+Contents of probable licence file $GOMODCACHE/github.com/open-telemetry/opamp-go@v0.26.0/LICENSE:
 
 
                                  Apache License
