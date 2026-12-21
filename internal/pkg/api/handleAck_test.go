@@ -1477,7 +1477,7 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 			{ID: "key2"},
 			{ID: "key3", SecretID: "secret3"},
 		}
-		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "", toRetire, "default")
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 1, "", "", toRetire, "default")
 		require.NoError(t, err)
 
 		assert.Equal(t, []string{"key1", "key2"}, *removedIDs)
@@ -1489,7 +1489,7 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 		bulker.On("GetBulker", "default").Return(nil)
 		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil, errors.New("invalidate failed")).Once()
 
-		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "",
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 1, "", "",
 			[]model.ToRetireAPIKeyIdsItems{{ID: "key1"}}, "default")
 		require.NoError(t, err)
 
@@ -1504,7 +1504,7 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 		removedIDs := captureRemovedIDs(t, bulker)
 
 		toRetire := []model.ToRetireAPIKeyIdsItems{{ID: "key1"}, {ID: "key2"}}
-		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "", toRetire, "default")
+		err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 1, "", "", toRetire, "default")
 		require.NoError(t, err)
 
 		assert.Equal(t, []string{"key1"}, *removedIDs)
@@ -1535,7 +1535,7 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 			removedIDs := captureRemovedIDs(t, bulker)
 
 			toRetire := []model.ToRetireAPIKeyIdsItems{{ID: "key1", Output: "es1", OutputType: policy.OutputTypeElasticsearch}}
-			err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "", "", toRetire, "default")
+			err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 1, "", "", toRetire, "default")
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantRemovedIDs, *removedIDs)

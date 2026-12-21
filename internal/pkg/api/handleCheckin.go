@@ -674,17 +674,17 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, agent *model.Agent, details *UpgradeDetails) (*model.Action, error) {
 	action, ok := ct.cache.GetAction(details.ActionId)
 	if !ok {
-		actions, err := dl.FindAction(vCtx, ct.bulker, details.ActionId)
-		if err != nil {
-			vSpan.End()
-			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
-		}
-		if len(actions) == 0 {
+		var err error
+		action, err = dl.FindAction(vCtx, ct.bulker, details.ActionId)
+		if errors.Is(err, dl.ErrNotFound) {
 			vSpan.End()
 			zerolog.Ctx(vCtx).Warn().Msgf("upgrade_details no action for id %q found (agent id %q)", details.ActionId, agent.Agent.ID)
 			return nil, nil
 		}
-		action = actions[0]
+		if err != nil {
+			vSpan.End()
+			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
+		}
 		ct.cache.SetAction(action)
 	}
 	vSpan.End()
@@ -865,7 +865,7 @@ func (ct *CheckinT) storeUpgradeDetails(ctx context.Context, agent *model.Agent,
 	if resultErr != nil {
 		zerolog.Ctx(ctx).Error().Err(resultErr).Str(ecs.ActionID, details.ActionId).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
 func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) (string, error) {
@@ -903,7 +903,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		if err != nil {
 			return ver, err
 		}
-		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
@@ -940,7 +940,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 	if err != nil {
 		return ver, err
 	}
-	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated
@@ -1488,19 +1488,20 @@ func getAgentAndVerifyAPIKeyID(ctx context.Context, bulker bulk.Bulk, agentID st
 	span, ctx := apm.StartSpan(ctx, "getAgentAndVerifyAPIKeyID", "read")
 	defer span.End()
 	agent, err := dl.GetAgent(ctx, bulker, agentID)
+	if errors.Is(err, dl.ErrNotFound) {
+		// Return ErrAgentIdentity (403) instead of 404 so an authenticated
+		// agent cannot enumerate whether another agent ID exists.
+		return nil, fmt.Errorf("agent not found: %w", ErrAgentIdentity)
+	}
 	if err != nil {
-		if errors.Is(err, dl.ErrNotFound) {
-			err = ErrAgentNotFound
-		} else {
-			err = fmt.Errorf("GetAgent: %w", err)
-		}
+		return nil, fmt.Errorf("GetAgent: %w", err)
 	}
 
 	if agent.AccessAPIKeyID != apiKeyID {
-		err = fmt.Errorf("invalid API Key ID %w", ErrAgentIdentity)
+		return nil, fmt.Errorf("invalid API Key ID %w", ErrAgentIdentity)
 	}
 
-	return &agent, err
+	return &agent, nil
 }
 
 func findAgentByAPIKeyID(ctx context.Context, bulker bulk.Bulk, id string) (*model.Agent, error) {
@@ -1779,11 +1780,15 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 
 	// Update API keys if the policy has changed, or if the revision differs.
 	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
+		// Retirement is gated on the revision the agent reports it is running, not on
+		// revisionIDX (which may have been reset to RevisionForce above) nor on the
+		// agent doc's policy_revision_idx (which lags behind buffered check-in writes).
+		reportedRev := *req.PolicyRevisionIdx
 		for outputName, output := range agent.Outputs {
 			if output.APIKeyID == "" && len(output.ToRetireAPIKeyIds) == 0 {
 				continue
 			}
-			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
+			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, policyID, reportedRev, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
 				// Only returns ErrUpdatingInactiveAgent
 				return 0, nil, err
 			}
