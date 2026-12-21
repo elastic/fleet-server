@@ -1,0 +1,32 @@
+version: 9.5.9
+entries:
+    - kind: bug-fix
+      summary: Return the read error when Fleet Server cannot read an Elastic Agent
+      description: When Fleet Server cannot read an Elastic Agent during authentication, it returns the error of the read, for example 429 when it has too many pending requests to Elasticsearch. Elastic Agents get a 403 response only when the agent does not exist or the request uses the API key of another agent.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8395
+        - https://github.com/elastic/fleet-server/pull/8537
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8385
+      impact: ""
+      action: ""
+      timestamp: 1795704462
+      file:
+        name: 1795704462-agent-read-error-status.yaml
+        checksum: 66a13abdcb0189893cc3eacd4a11c12284e4bf27
+    - kind: bug-fix
+      summary: Deliver new actions during concurrent Elastic Agent check-ins
+      description: When an Elastic Agent checks in during action dispatch, Fleet Server includes newly created actions in that check-in. Elastic Agents receive those actions without delay.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8394
+        - https://github.com/elastic/fleet-server/pull/8537
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8393
+      impact: ""
+      action: ""
+      timestamp: 1796044883
+      file:
+        name: 1796044883-deliver-actions-during-checkin.yaml
+        checksum: a94d0ed18574a9ac1721ff2e5069f31621469eb6
