@@ -6,7 +6,6 @@ entries:
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8395
-        - https://github.com/elastic/fleet-server/pull/8537
       issue:
         - https://github.com/elastic/fleet-server/issues/8385
       impact: ""
@@ -21,7 +20,6 @@ entries:
       component: fleet-server
       pr:
         - https://github.com/elastic/fleet-server/pull/8394
-        - https://github.com/elastic/fleet-server/pull/8537
       issue:
         - https://github.com/elastic/fleet-server/issues/8393
       impact: ""
