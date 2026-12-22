@@ -88,15 +88,12 @@ var (
 	ErrNotFound               = errors.New("not found")
 	ErrShardRestoring         = errors.New("shard restoring")
 
-	knownErrorTypes = [...]string{
+	// Error types matched in non-JSON error strings for sentinel error unwrapping.
+	knownErrorTypes = [4]string{
 		timeoutErrorType,
 		indexNotFoundErrorType,
 		versionConflictErrorType,
 		shardRestoringErrorType,
-		rejectedExecutionErrorType,
-		circuitBreakingErrorType,
-		noShardAvailableErrorType,
-		securityErrorType,
 	}
 
 	// helps with native translation of native java exceptions
