@@ -532,7 +532,8 @@ func updateAPIKey(ctx context.Context,
 	if apiKeyID != "" {
 		res, err := outBulk.APIKeyRead(ctx, apiKeyID, true)
 		if err != nil {
-			if isAgentActive(ctx, zlog, outBulk, agentID) {
+			// Agent documents live on the primary cluster rather than the remote output cluster.
+			if isAgentActive(ctx, zlog, bulk, agentID) {
 				zlog.Warn().
 					Err(err).
 					Str(LogAPIKeyID, apiKeyID).
