@@ -858,6 +858,9 @@ func TestReadRawBatch(t *testing.T) {
 	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
 	ctx := runBulker(t, bulker)
 
+	readCtx, cancelReads := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelReads()
+
 	type readResult struct {
 		item *MgetResponseItem
 		err  error
@@ -867,7 +870,7 @@ func TestReadRawBatch(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, call := range calls {
 		wg.Go(func() {
-			item, err := bulker.ReadRaw(ctx, ".fleet-agents", call.id, WithFlushAfter(len(calls)))
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", call.id, WithFlushAfter(len(calls)))
 			results[i] = readResult{item: item, err: err}
 		})
 	}
