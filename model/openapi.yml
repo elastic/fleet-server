@@ -547,6 +547,7 @@ components:
             - $ref: "#/components/schemas/actionPolicyChange"
             - $ref: "#/components/schemas/actionUpgrade"
             - $ref: "#/components/schemas/actionUnenroll"
+            - $ref: "#/components/schemas/actionRevertUnenroll"
             - $ref: "#/components/schemas/actionSettings"
             - $ref: "#/components/schemas/actionCancel"
             - $ref: "#/components/schemas/actionRequestDiagnostics"
@@ -573,6 +574,7 @@ components:
           enum:
             - "UPGRADE"
             - "UNENROLL"
+            - "REVERT_UNENROLL"
             - "POLICY_CHANGE"
             - "POLICY_REASSIGN"
             - "SETTINGS"
@@ -702,6 +704,9 @@ components:
     actionUnenroll:
       description: The UNENROLL action data.
       # unenroll actions have no `data` attribute
+    actionRevertUnenroll:
+      description: The REVERT_UNENROLL action data.
+      # revert unenroll actions have no `data` attribute
     actionUninstall:
       description: The UNINSTALL action data.
       # uninstall actions have no `data` attribute
