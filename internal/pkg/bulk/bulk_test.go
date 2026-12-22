@@ -753,7 +753,10 @@ func TestReadRaw(t *testing.T) {
 			}
 			ctx := runBulker(t, bulker)
 
-			item, err := bulker.ReadRaw(ctx, ".fleet-agents", "agent-1", WithFlushAfter(1))
+			readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+			defer cancelRead()
+
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1", WithFlushAfter(1))
 			require.NotNil(t, allocated)
 			assert.Zero(t, allocated.action)
 
