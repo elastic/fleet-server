@@ -100,6 +100,29 @@ mage test:e2e
 
 Refer to the [e2e README](../testing/e2e/README.md) for information on how to write new tests.
 
+#### Manual testing
+
+You can also bring the Elasticsearch, Kibana, Elasticsearch-remote and APM-server stack using
+
+```bash
+mage test:e2eUp
+```
+
+Default username and password for Elasticsearch and Kibana is elastic:changeme.
+
+Before running Fleet Server, run `export ELASTICSEARCH_HOSTS=http://localhost:9200` in your shell: the primary Elasticsearch instance in this stack does not use TLS. Generate a Fleet Server service token in Kibana and export its value as `ELASTICSEARCH_SERVICE_TOKEN`. Configure the remaining values as described in [fleet-server configuration](#fleet-server-configuration); `mage test:e2eUp` does not configure the local Fleet Server process.
+
+Build and run fleet-server with the following command:
+
+```bash
+mage build:local && ./bin/fleet-server -c fleet-server.yml
+```
+
+To bring the stack down, use the following command. This step also removes locally cached service tokens; deleting the containers another way may leave stale tokens behind.
+
+```bash
+mage test:e2eDown
+```
 ### Benchmarks
 
 It's a good practice before you start your changes to establish the current baseline of the benchmarks in your machine.
