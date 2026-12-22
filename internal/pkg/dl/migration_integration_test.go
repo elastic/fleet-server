@@ -96,12 +96,11 @@ func TestMigrateOutputs_withDefaultAPIKeyHistory(t *testing.T) {
 	for i, id := range agentIDs {
 		wantOutputType := "elasticsearch"
 
-		res, err := SearchWithOneParam(ctx, bulker, QueryAgentByID, index, FieldID, id)
+		raw, err := bulker.ReadRaw(ctx, index, id)
 		require.NoError(t, err)
-		require.Len(t, res.Hits, 1)
 
 		var got model.Agent
-		err = res.Hits[0].Unmarshal(&got)
+		err = json.Unmarshal(raw.Source, &got)
 		require.NoError(t, err, "could not unmarshal ES document into model.Agent")
 
 		gotDeprecatedFields := struct {
@@ -117,7 +116,7 @@ func TestMigrateOutputs_withDefaultAPIKeyHistory(t *testing.T) {
 			// Deprecated. Use Outputs instead. The policy output permissions hash
 			PolicyOutputPermissionsHash *string `json:"policy_output_permissions_hash,omitempty"`
 		}{}
-		err = res.Hits[0].Unmarshal(&gotDeprecatedFields)
+		err = json.Unmarshal(raw.Source, &gotDeprecatedFields)
 		require.NoError(t, err, "could not unmarshal ES document into gotDeprecatedFields")
 
 		wantToRetireAPIKeyIds := []model.ToRetireAPIKeyIdsItems{
@@ -236,13 +235,11 @@ func TestMigrateOutputs_nil_DefaultAPIKeyHistory(t *testing.T) {
 	migratedAgents, err := migrate(ctx, bulker, migrateAgentOutputs)
 	require.NoError(t, err)
 
-	res, err := SearchWithOneParam(
-		ctx, bulker, QueryAgentByID, index, FieldID, agentID)
+	raw, err := bulker.ReadRaw(ctx, index, agentID)
 	require.NoError(t, err, "failed to find agent ID %q", agentID)
-	require.Len(t, res.Hits, 1)
 
 	var got model.Agent
-	err = res.Hits[0].Unmarshal(&got)
+	err = json.Unmarshal(raw.Source, &got)
 	require.NoError(t, err, "could not unmarshal ES document into model.Agent")
 
 	gotDeprecatedFields := struct {
@@ -258,7 +255,7 @@ func TestMigrateOutputs_nil_DefaultAPIKeyHistory(t *testing.T) {
 		// Deprecated. Use Outputs instead. The policy output permissions hash
 		PolicyOutputPermissionsHash *string `json:"policy_output_permissions_hash,omitempty"`
 	}{}
-	err = res.Hits[0].Unmarshal(&gotDeprecatedFields)
+	err = json.Unmarshal(raw.Source, &gotDeprecatedFields)
 	require.NoError(t, err, "could not unmarshal ES document into gotDeprecatedFields")
 
 	assert.Equal(t, 1, migratedAgents)

@@ -24,13 +24,8 @@ const (
 
 var (
 	QueryAgentByAssessAPIKeyID = prepareAgentFindByAccessAPIKeyID()
-	QueryAgentByID             = prepareAgentFindByID()
 	QueryAgentByEnrollmentID   = prepareAgentFindByEnrollmentID()
 )
-
-func prepareAgentFindByID() *dsl.Tmpl {
-	return prepareAgentFindByField(FieldID)
-}
 
 func prepareAgentFindByAccessAPIKeyID() *dsl.Tmpl {
 	return prepareAgentFindByField(FieldAccessAPIKeyID)
