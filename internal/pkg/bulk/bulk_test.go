@@ -757,34 +757,34 @@ func TestReadRaw(t *testing.T) {
 			defer cancelRead()
 
 			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1", WithFlushAfter(1))
-			require.NotNil(t, allocated)
-			assert.Zero(t, allocated.action)
-
-			bufLen := allocated.buf.Len()
-			assert.Zero(t, bufLen)
 			if tt.wantErr != nil || tt.wantErrType != "" {
 				require.Error(t, err)
 				assert.Nil(t, item)
 
 				if tt.wantErr != nil {
-					assert.ErrorIs(t, err, tt.wantErr)
+					require.ErrorIs(t, err, tt.wantErr)
 				}
 				if tt.wantErrType != "" {
 					assert.NotErrorIs(t, err, es.ErrElasticNotFound)
 
 					esErr, ok := errors.AsType[*es.ErrElastic](err)
-					require.True(t, ok)
+					require.True(t, ok, "expected *es.ErrElastic, got %v", err)
 					assert.Equal(t, tt.wantErrType, esErr.Type)
 					assert.Equal(t, tt.wantErrStatus, esErr.Status)
 				}
-				return
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, item)
+
+				gotSource := string(item.Source)
+				assert.Equal(t, tt.wantSource, gotSource)
 			}
 
-			require.NoError(t, err)
-			require.NotNil(t, item)
+			require.NotNil(t, allocated)
+			assert.Zero(t, allocated.action)
 
-			gotSource := string(item.Source)
-			assert.Equal(t, tt.wantSource, gotSource)
+			bufLen := allocated.buf.Len()
+			assert.Zero(t, bufLen)
 		})
 	}
 }
