@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
+	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -665,5 +667,243 @@ func TestBlkPoolCap(t *testing.T) {
 
 			assert.Equal(t, tt.wantRetained, retained)
 		})
+	}
+}
+
+func TestReadRaw(t *testing.T) {
+	tests := []struct {
+		name          string
+		body          string
+		wantSource    string
+		wantErr       error
+		wantErrType   string
+		wantErrStatus int
+	}{
+		{
+			name:       "found document is returned",
+			body:       `{"docs":[{"_index":".fleet-agents","_id":"agent-1","_version":2,"_seq_no":5,"found":true,"_source":{"active":true}}]}`,
+			wantSource: `{"active":true}`,
+		},
+		{
+			name:    "missing document returns ErrElasticNotFound",
+			body:    `{"docs":[{"_index":".fleet-agents","_id":"agent-1","found":false}]}`,
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			name:    "missing document with null error returns ErrElasticNotFound",
+			body:    `{"docs":[{"_index":".fleet-agents","_id":"agent-1","found":false,"error":null}]}`,
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			name:          "missing index error translates to ErrIndexNotFound",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"index_not_found_exception","reason":"no such index [.fleet-agents]"}}]}`,
+			wantErr:       es.ErrIndexNotFound,
+			wantErrType:   "index_not_found_exception",
+			wantErrStatus: http.StatusNotFound,
+		},
+		{
+			name:          "rejected execution error translates to status 429",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"es_rejected_execution_exception","reason":"rejected"}}]}`,
+			wantErrType:   "es_rejected_execution_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+		{
+			name:          "circuit breaking error translates to status 429",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"circuit_breaking_exception","reason":"[parent] Data too large"}}]}`,
+			wantErrType:   "circuit_breaking_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+		{
+			name:          "no shard available error translates to status 503",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"no_shard_available_action_exception","reason":"No shard available for [get [.fleet-agents][agent-1]]"}}]}`,
+			wantErrType:   "no_shard_available_action_exception",
+			wantErrStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:          "shard failure error translates to ErrElastic",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"failed_shard_exception","reason":"shard unavailable"}}]}`,
+			wantErrType:   "failed_shard_exception",
+			wantErrStatus: http.StatusInternalServerError,
+		},
+		{
+			name:          "security error translates to ErrElastic",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"security_exception","reason":"action [indices:data/read/mget] is unauthorized"}}]}`,
+			wantErrType:   "security_exception",
+			wantErrStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := performFunc(func(req *http.Request) (*http.Response, error) {
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(tt.body)),
+				}
+				return resp, nil
+			})
+			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+			var allocated *bulkT
+			origNew := bulker.blkPool.New
+			bulker.blkPool.New = func() any {
+				blk, ok := origNew().(*bulkT)
+				require.True(t, ok)
+				allocated = blk
+				return blk
+			}
+			ctx := runBulker(t, bulker)
+
+			readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+			defer cancelRead()
+
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1", WithFlushAfter(1))
+			if tt.wantErr != nil || tt.wantErrType != "" {
+				require.Error(t, err)
+				assert.Nil(t, item)
+
+				if tt.wantErr != nil {
+					require.ErrorIs(t, err, tt.wantErr)
+				}
+				if tt.wantErrType != "" {
+					assert.NotErrorIs(t, err, es.ErrElasticNotFound)
+
+					esErr, ok := errors.AsType[*es.ErrElastic](err)
+					require.True(t, ok, "expected *es.ErrElastic, got %v", err)
+					assert.Equal(t, tt.wantErrType, esErr.Type)
+					assert.Equal(t, tt.wantErrStatus, esErr.Status)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, item)
+
+				gotSource := string(item.Source)
+				assert.Equal(t, tt.wantSource, gotSource)
+			}
+
+			require.NotNil(t, allocated)
+			assert.Zero(t, allocated.action)
+
+			bufLen := allocated.buf.Len()
+			assert.Zero(t, bufLen)
+		})
+	}
+}
+
+func TestReadRawBatch(t *testing.T) {
+	calls := []struct {
+		id            string
+		doc           json.RawMessage
+		wantSource    string
+		wantErr       error
+		wantErrType   string
+		wantErrStatus int
+	}{
+		{
+			id:         "agent-found",
+			doc:        json.RawMessage(`{"_index":".fleet-agents","_id":"agent-found","found":true,"_source":{"active":true}}`),
+			wantSource: `{"active":true}`,
+		},
+		{
+			id:      "agent-missing",
+			doc:     json.RawMessage(`{"_index":".fleet-agents","_id":"agent-missing","found":false}`),
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			id:            "agent-rejected",
+			doc:           json.RawMessage(`{"_index":".fleet-agents","_id":"agent-rejected","error":{"type":"es_rejected_execution_exception","reason":"rejected"}}`),
+			wantErrType:   "es_rejected_execution_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+	}
+
+	docsByID := make(map[string]json.RawMessage, len(calls))
+	for _, call := range calls {
+		docsByID[call.id] = call.doc
+	}
+
+	var requests atomic.Int32
+	transport := performFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+
+		var mgetReq struct {
+			Docs []struct {
+				Index string `json:"_index"`
+				ID    string `json:"_id"`
+			} `json:"docs"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&mgetReq); err != nil {
+			return nil, err
+		}
+
+		items := make([]json.RawMessage, 0, len(mgetReq.Docs))
+		for _, doc := range mgetReq.Docs {
+			item, ok := docsByID[doc.ID]
+			if !ok {
+				return nil, fmt.Errorf("unexpected doc ID %q", doc.ID)
+			}
+			items = append(items, item)
+		}
+
+		body, err := json.Marshal(struct {
+			Docs []json.RawMessage `json:"docs"`
+		}{Docs: items})
+		if err != nil {
+			return nil, err
+		}
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}
+		return resp, nil
+	})
+
+	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+	ctx := runBulker(t, bulker)
+
+	readCtx, cancelReads := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelReads()
+
+	type readResult struct {
+		item *MgetResponseItem
+		err  error
+	}
+	results := make([]readResult, len(calls))
+
+	var wg sync.WaitGroup
+	for i, call := range calls {
+		wg.Go(func() {
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", call.id, WithFlushAfter(len(calls)))
+			results[i] = readResult{item: item, err: err}
+		})
+	}
+	wg.Wait()
+
+	gotRequests := requests.Load()
+	assert.Equal(t, int32(1), gotRequests)
+
+	for i, call := range calls {
+		res := results[i]
+		if call.wantErr != nil || call.wantErrType != "" {
+			require.Error(t, res.err, "doc %s", call.id)
+			assert.Nil(t, res.item, "doc %s", call.id)
+
+			if call.wantErr != nil {
+				assert.ErrorIs(t, res.err, call.wantErr, "doc %s", call.id)
+			}
+			if call.wantErrType != "" {
+				esErr, ok := errors.AsType[*es.ErrElastic](res.err)
+				require.True(t, ok, "doc %s", call.id)
+				assert.Equal(t, call.wantErrType, esErr.Type, "doc %s", call.id)
+				assert.Equal(t, call.wantErrStatus, esErr.Status, "doc %s", call.id)
+			}
+			continue
+		}
+
+		require.NoError(t, res.err, "doc %s", call.id)
+		require.NotNil(t, res.item, "doc %s", call.id)
+
+		gotSource := string(res.item.Source)
+		assert.Equal(t, call.wantSource, gotSource, "doc %s", call.id)
 	}
 }
