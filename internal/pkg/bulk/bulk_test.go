@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
+	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -664,6 +665,110 @@ func TestBlkPoolCap(t *testing.T) {
 			}
 
 			assert.Equal(t, tt.wantRetained, retained)
+		})
+	}
+}
+
+func TestReadRaw(t *testing.T) {
+	tests := []struct {
+		name          string
+		body          string
+		wantSource    string
+		wantErr       error
+		wantErrType   string
+		wantErrStatus int
+	}{
+		{
+			name:       "found document is returned",
+			body:       `{"docs":[{"_index":".fleet-agents","_id":"agent-1","_version":2,"_seq_no":5,"found":true,"_source":{"active":true}}]}`,
+			wantSource: `{"active":true}`,
+		},
+		{
+			name:    "missing document returns ErrElasticNotFound",
+			body:    `{"docs":[{"_index":".fleet-agents","_id":"agent-1","found":false}]}`,
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			name:    "missing document with null error returns ErrElasticNotFound",
+			body:    `{"docs":[{"_index":".fleet-agents","_id":"agent-1","found":false,"error":null}]}`,
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			name:          "missing index error translates to ErrIndexNotFound",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"index_not_found_exception","reason":"no such index [.fleet-agents]"}}]}`,
+			wantErr:       es.ErrIndexNotFound,
+			wantErrType:   "index_not_found_exception",
+			wantErrStatus: http.StatusNotFound,
+		},
+		{
+			name:          "rejected execution error translates to status 429",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"es_rejected_execution_exception","reason":"rejected"}}]}`,
+			wantErrType:   "es_rejected_execution_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+		{
+			name:          "shard failure error translates to ErrElastic",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"failed_shard_exception","reason":"shard unavailable"}}]}`,
+			wantErrType:   "failed_shard_exception",
+			wantErrStatus: http.StatusInternalServerError,
+		},
+		{
+			name:          "security error translates to ErrElastic",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"security_exception","reason":"action [indices:data/read/mget] is unauthorized"}}]}`,
+			wantErrType:   "security_exception",
+			wantErrStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := performFunc(func(req *http.Request) (*http.Response, error) {
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(tt.body)),
+				}
+				return resp, nil
+			})
+			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+			var allocated *bulkT
+			origNew := bulker.blkPool.New
+			bulker.blkPool.New = func() any {
+				blk, ok := origNew().(*bulkT)
+				require.True(t, ok)
+				allocated = blk
+				return blk
+			}
+			ctx := runBulker(t, bulker)
+
+			item, err := bulker.ReadRaw(ctx, ".fleet-agents", "agent-1", WithFlushAfter(1))
+			require.NotNil(t, allocated)
+			assert.Zero(t, allocated.action)
+
+			bufLen := allocated.buf.Len()
+			assert.Zero(t, bufLen)
+			if tt.wantErr != nil || tt.wantErrType != "" {
+				require.Error(t, err)
+				assert.Nil(t, item)
+
+				if tt.wantErr != nil {
+					assert.ErrorIs(t, err, tt.wantErr)
+				}
+				if tt.wantErrType != "" {
+					assert.NotErrorIs(t, err, es.ErrElasticNotFound)
+
+					esErr, ok := errors.AsType[*es.ErrElastic](err)
+					require.True(t, ok)
+					assert.Equal(t, tt.wantErrType, esErr.Type)
+					assert.Equal(t, tt.wantErrStatus, esErr.Status)
+				}
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, item)
+
+			gotSource := string(item.Source)
+			assert.Equal(t, tt.wantSource, gotSource)
 		})
 	}
 }
