@@ -190,6 +190,16 @@ mage check:go    # golangci-lint only
   - The `requirefips` build tag is used to indicate that FIPS capable mode is used.
 - **Pre-commit:** Always run `mage check:all` before committing changes.
 
+### Performance
+
+- **Do not use `bulk.WithRefresh()`** unless a caller needs immediate `_search` visibility.
+
+### Correctness
+
+- **Read known document IDs with realtime `_get`/`_mget` (`bulker.ReadRaw`), not `_search`.** `_search` reads only refreshed segments and misses unrefreshed writes from the translog.
+- **Use `_search` only for queries on non-ID fields.** If a lookup can resolve a document by its ID, do not add a `_search`-based helper.
+- **Prefer deterministic document IDs over random UUIDs.** Derive the document ID from natural lookup keys (for example `actionID:agentID`) so callers can read, update and deduplicate documents with `_get`/`_mget`.
+
 ## Contribution hygiene
 
 Guiding principles and expectations: [CONTRIBUTING.md](./CONTRIBUTING.md). Rules for AI-assisted contributions: [AI.md](./AI.md).
