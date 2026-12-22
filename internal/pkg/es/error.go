@@ -23,6 +23,8 @@ const (
 	versionConflictErrorType   = "version_conflict_engine_exception"
 	shardRestoringErrorType    = "shard_restoring_exception"
 	rejectedExecutionErrorType = "es_rejected_execution_exception"
+	circuitBreakingErrorType   = "circuit_breaking_exception"
+	noShardAvailableErrorType  = "no_shard_available_action_exception"
 	securityErrorType          = "security_exception"
 )
 
@@ -86,12 +88,14 @@ var (
 	ErrNotFound               = errors.New("not found")
 	ErrShardRestoring         = errors.New("shard restoring")
 
-	knownErrorTypes = [6]string{
+	knownErrorTypes = [...]string{
 		timeoutErrorType,
 		indexNotFoundErrorType,
 		versionConflictErrorType,
 		shardRestoringErrorType,
 		rejectedExecutionErrorType,
+		circuitBreakingErrorType,
+		noShardAvailableErrorType,
 		securityErrorType,
 	}
 
@@ -115,8 +119,10 @@ var (
 	// https://github.com/elastic/elasticsearch/blob/f8d1d2afa67afd1b9769751fde35f86c5ec885d9/server/src/main/java/org/elasticsearch/ElasticsearchException.java#L215-L222
 	errorStatusMap = map[string]int{
 		indexNotFoundErrorType:     http.StatusNotFound,
-		rejectedExecutionErrorType: http.StatusTooManyRequests,
 		securityErrorType:          http.StatusForbidden,
+		rejectedExecutionErrorType: http.StatusTooManyRequests,
+		circuitBreakingErrorType:   http.StatusTooManyRequests,
+		noShardAvailableErrorType:  http.StatusServiceUnavailable,
 	}
 )
 

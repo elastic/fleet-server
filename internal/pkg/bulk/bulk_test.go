@@ -707,6 +707,18 @@ func TestReadRaw(t *testing.T) {
 			wantErrStatus: http.StatusTooManyRequests,
 		},
 		{
+			name:          "circuit breaking error translates to status 429",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"circuit_breaking_exception","reason":"[parent] Data too large"}}]}`,
+			wantErrType:   "circuit_breaking_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+		{
+			name:          "no shard available error translates to status 503",
+			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"no_shard_available_action_exception","reason":"No shard available for [get [.fleet-agents][agent-1]]"}}]}`,
+			wantErrType:   "no_shard_available_action_exception",
+			wantErrStatus: http.StatusServiceUnavailable,
+		},
+		{
 			name:          "shard failure error translates to ErrElastic",
 			body:          `{"docs":[{"_index":".fleet-agents","_id":"agent-1","error":{"type":"failed_shard_exception","reason":"shard unavailable"}}]}`,
 			wantErrType:   "failed_shard_exception",

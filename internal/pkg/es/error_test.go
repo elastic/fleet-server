@@ -241,6 +241,30 @@ func TestErrorTranslation(t *testing.T) {
 		},
 		{
 			NoStatus,
+			"circuit breaking without status maps to 429",
+			errorTinBytes(ErrorT{
+				Type:   "circuit_breaking_exception",
+				Reason: "[parent] Data too large",
+			}),
+			true,
+			circuitBreakingErrorType,
+			"[parent] Data too large",
+			http.StatusTooManyRequests,
+		},
+		{
+			NoStatus,
+			"no shard available without status maps to 503",
+			errorTinBytes(ErrorT{
+				Type:   "no_shard_available_action_exception",
+				Reason: "No shard available for [get [.fleet-agents][agent-1]]",
+			}),
+			true,
+			noShardAvailableErrorType,
+			"No shard available for [get [.fleet-agents][agent-1]]",
+			http.StatusServiceUnavailable,
+		},
+		{
+			NoStatus,
 			"error caused by rejected execution without status maps to 429",
 			[]byte(`{"type":"unmapped_exception","reason":"wrapped failure","caused_by":{"type":"es_rejected_execution_exception","reason":"rejected"}}`),
 			true,
