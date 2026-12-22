@@ -96,13 +96,12 @@ func TestMigrateOutputs_withDefaultAPIKeyHistory(t *testing.T) {
 	for i, id := range agentIDs {
 		wantOutputType := "elasticsearch"
 
-		got, err := GetAgent(ctx, bulker, id, WithIndexName(index))
-		require.NoError(t, err)
-
-		// GetAgent unmarshals into model.Agent, whose deprecated fields are strings.
-		// Read the raw source so a leftover JSON string is distinct from an omitted field.
 		raw, err := bulker.ReadRaw(ctx, index, id)
 		require.NoError(t, err)
+
+		var got model.Agent
+		err = json.Unmarshal(raw.Source, &got)
+		require.NoError(t, err, "could not unmarshal ES document into model.Agent")
 
 		gotDeprecatedFields := struct {
 			// Deprecated. Use Outputs instead. API key the Elastic Agent uses to authenticate with elasticsearch
@@ -236,13 +235,12 @@ func TestMigrateOutputs_nil_DefaultAPIKeyHistory(t *testing.T) {
 	migratedAgents, err := migrate(ctx, bulker, migrateAgentOutputs)
 	require.NoError(t, err)
 
-	got, err := GetAgent(ctx, bulker, agentID, WithIndexName(index))
+	raw, err := bulker.ReadRaw(ctx, index, agentID)
 	require.NoError(t, err, "failed to find agent ID %q", agentID)
 
-	// GetAgent unmarshals into model.Agent, whose deprecated fields are strings.
-	// Read the raw source so a leftover JSON string is distinct from an omitted field.
-	raw, err := bulker.ReadRaw(ctx, index, agentID)
-	require.NoError(t, err)
+	var got model.Agent
+	err = json.Unmarshal(raw.Source, &got)
+	require.NoError(t, err, "could not unmarshal ES document into model.Agent")
 
 	gotDeprecatedFields := struct {
 		// Deprecated. Use Outputs instead. API key the Elastic Agent uses to authenticate with elasticsearch
