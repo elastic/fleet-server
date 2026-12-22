@@ -1027,7 +1027,7 @@ func TestCheckAgent(t *testing.T) {
 	indexMissing := &es.ErrElastic{
 		Status: http.StatusNotFound,
 		Type:   "index_not_found_exception",
-		Reason: "no such index [.fleet-agents]",
+		Reason: "missing index [.fleet-agents]",
 	}
 	shardFailed := &es.ErrElastic{
 		Status: http.StatusInternalServerError,
