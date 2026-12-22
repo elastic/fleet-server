@@ -667,3 +667,87 @@ func TestBlkPoolCap(t *testing.T) {
 		})
 	}
 }
+
+func TestReadRawRequestEncoding(t *testing.T) {
+	tests := []struct {
+		name  string
+		index string
+		id    string
+	}{
+		{
+			name:  "plain index and ID round-trip in the mget request",
+			index: ".fleet-agents",
+			id:    "agent-1",
+		},
+		{
+			name:  "empty ID is encoded as an empty JSON string",
+			index: ".fleet-agents",
+			id:    "",
+		},
+		{
+			name:  "quotes in index and ID are JSON-escaped",
+			index: `.fleet-"agents"`,
+			id:    `agent"1`,
+		},
+		{
+			name:  "backslashes in ID are JSON-escaped",
+			index: ".fleet-agents",
+			id:    `agent\1`,
+		},
+		{
+			name:  "newlines, tabs and control bytes in ID are JSON-escaped",
+			index: ".fleet-agents",
+			id:    "agent\n\t\x001",
+		},
+		{
+			name:  "non-ASCII characters in ID round-trip as valid JSON",
+			index: ".fleet-agents",
+			id:    "agent-豆腐",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotReq struct {
+				Docs []struct {
+					Index string `json:"_index"`
+					ID    string `json:"_id"`
+				} `json:"docs"`
+			}
+			transport := performFunc(func(req *http.Request) (*http.Response, error) {
+				if err := json.NewDecoder(req.Body).Decode(&gotReq); err != nil {
+					return nil, err
+				}
+				body, err := json.Marshal(MgetResponse{
+					Items: []MgetResponseItem{
+						{
+							DocumentID: tt.id,
+							Found:      true,
+							Source:     json.RawMessage(`{"active":true}`),
+						},
+					},
+				})
+				if err != nil {
+					return nil, err
+				}
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewReader(body)),
+				}
+				return resp, nil
+			})
+			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+			ctx := runBulker(t, bulker)
+
+			item, err := bulker.ReadRaw(ctx, tt.index, tt.id, WithFlushAfter(1))
+			require.NoError(t, err)
+			require.NotNil(t, item)
+			require.Len(t, gotReq.Docs, 1)
+
+			gotDoc := gotReq.Docs[0]
+			assert.Equal(t, tt.index, gotDoc.Index)
+			assert.Equal(t, tt.id, gotDoc.ID)
+			assert.Equal(t, tt.id, item.DocumentID)
+		})
+	}
+}

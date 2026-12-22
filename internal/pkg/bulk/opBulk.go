@@ -7,6 +7,7 @@ package bulk
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"time"
@@ -89,15 +90,19 @@ func (b *Bulker) waitBulkAction(ctx context.Context, action actionT, index, id s
 }
 
 func (b *Bulker) writeMget(buf *Buf, index, id string) error {
-	if err := b.validateMeta(index, id); err != nil {
+	// Escape index and ID as JSON strings so special characters cannot break the request.
+	out := append(buf.Bytes(), `{"_index":`...)
+	out, err := jsontext.AppendQuote(out, index)
+	if err != nil {
 		return err
 	}
-
-	_, _ = buf.WriteString(`{"_index":"`)
-	_, _ = buf.WriteString(index)
-	_, _ = buf.WriteString(`","_id":"`)
-	_, _ = buf.WriteString(id)
-	_, _ = buf.WriteString(`"},`)
+	out = append(out, `,"_id":`...)
+	out, err = jsontext.AppendQuote(out, id)
+	if err != nil {
+		return err
+	}
+	out = append(out, `},`...)
+	buf.Set(out)
 	return nil
 }
 
