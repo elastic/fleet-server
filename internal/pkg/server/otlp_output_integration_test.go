@@ -123,7 +123,7 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 	// Retrieve the minted OTLP key ID and secret reference from the agent doc.
 	var otlpKeyID, otlpSecretID string
 	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+		agent, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 		if err != nil {
 			return err
 		}
@@ -172,7 +172,7 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 
 	// Verify the retirement record is persisted on the default output.
 	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+		got, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 		if err != nil {
 			return err
 		}
@@ -186,7 +186,7 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 		return nil
 	}, ftesting.RetrySleep(time.Second))
 
-	got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+	got, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 	require.NoError(t, err)
 
 	defaultOut, ok := got.Outputs[tDefault]
@@ -220,7 +220,7 @@ func Test_Agent_OTLP_Output(t *testing.T) {
 
 	// The processed retirement record must be removed from the default output.
 	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+		got, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 		if err != nil {
 			return err
 		}

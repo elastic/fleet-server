@@ -52,10 +52,13 @@ func TestRenderUpdatePainlessScriptParameterizesOutputName(t *testing.T) {
 	assert.NotContains(t, fields, "output_name")
 }
 
-func TestRenderRemoveOutputPainlessScriptParameterizesOutputName(t *testing.T) {
-	const outputName = `output"';\()`
+func TestRenderRetireRemovedOutputPainlessScriptParameterizesOutputNames(t *testing.T) {
+	const (
+		survivingName = `survivor"';\()`
+		removedName   = `removed"';\()`
+	)
 
-	body, err := renderRemoveOutputPainlessScript(outputName)
+	body, err := renderRetireRemovedOutputPainlessScript(survivingName, removedName, &model.ToRetireAPIKeyIdsItems{ID: "active-key-id"})
 	require.NoError(t, err)
 
 	var request struct {
@@ -66,9 +69,14 @@ func TestRenderRemoveOutputPainlessScriptParameterizesOutputName(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &request))
 
-	assert.Equal(t, "ctx._source['outputs'].remove(params.output_name)", request.Script.Source)
-	assert.NotContains(t, request.Script.Source, outputName)
-	assert.Equal(t, outputName, request.Script.Params["output_name"])
+	assert.Equal(t, retireRemovedOutputScript, request.Script.Source)
+	assert.NotContains(t, request.Script.Source, survivingName)
+	assert.NotContains(t, request.Script.Source, removedName)
+	assert.Equal(t, survivingName, request.Script.Params["output_name"])
+	assert.Equal(t, removedName, request.Script.Params["removed_output_name"])
+	active, ok := request.Script.Params["active"].(map[string]any)
+	require.True(t, ok, "active must be a retirement record map")
+	assert.Equal(t, "active-key-id", active["id"])
 }
 
 type recordingOutputSecretCandidateCollector struct {
@@ -681,68 +689,25 @@ func TestPolicyOTLPOutputPrepareRetiresRemovedOutput(t *testing.T) {
 		Role: nil,
 	}
 
-	// parseParkParams decodes an Update body and returns the script params map.
-	parseParkParams := func(t *testing.T, body []byte) map[string]any {
-		t.Helper()
-		var req struct {
-			Script struct {
-				Params map[string]any `json:"params"`
-			} `json:"script"`
-		}
-		require.NoError(t, json.Unmarshal(body, &req))
-		return req.Script.Params
-	}
-
-	// isParkOnto returns a mock.MatchedBy matcher that accepts an Update body that parks a
-	// retirement record onto the named incoming output.
-	isParkOnto := func(incomingName string) any {
-		return mock.MatchedBy(func(body []byte) bool {
-			var req struct {
-				Script struct {
-					Params map[string]any `json:"params"`
-				} `json:"script"`
-			}
-			if json.Unmarshal(body, &req) != nil {
-				return false
-			}
-			return req.Script.Params["output_name"] == incomingName &&
-				req.Script.Params[dl.FieldPolicyOutputToRetireAPIKeyIDs] != nil
-		})
-	}
-
-	// isRemoveOf returns a mock.MatchedBy matcher that accepts an Update body that removes the
-	// named output entry from the agent doc.
-	isRemoveOf := func(outputName string) any {
-		return mock.MatchedBy(func(body []byte) bool {
-			var req struct {
-				Script struct {
-					Source string         `json:"source"`
-					Params map[string]any `json:"params"`
-				} `json:"script"`
-			}
-			if json.Unmarshal(body, &req) != nil {
-				return false
-			}
-			return req.Script.Source == "ctx._source['outputs'].remove(params.output_name)" &&
-				req.Script.Params["output_name"] == outputName
-		})
-	}
-
 	tests := []struct {
 		name           string
+		apiKeyID       string
 		pendingRecords []model.ToRetireAPIKeyIdsItems
-		wantCalls      int
 	}{
 		{
-			name:      "removed output has active key only",
-			wantCalls: 2,
+			name:     "removed output has active key only",
+			apiKeyID: removedKeyID,
 		},
 		{
-			name: "removed output has active key and pending rotation record",
+			// Pending records are read by the script from the stored document, never sent from memory.
+			name:     "removed output has active key and pending rotation record",
+			apiKeyID: removedKeyID,
 			pendingRecords: []model.ToRetireAPIKeyIdsItems{
 				{ID: pendingKeyID, SecretID: pendingSecretID, Output: removedOutputName, OutputType: OutputTypeOTLP},
 			},
-			wantCalls: 3,
+		},
+		{
+			name: "removed output has no active key",
 		},
 	}
 
@@ -757,59 +722,46 @@ func TestPolicyOTLPOutputPrepareRetiresRemovedOutput(t *testing.T) {
 					removedOutputName: {
 						Type:              OutputTypeOTLP,
 						APIKey:            removedSecretRef,
-						APIKeyID:          removedKeyID,
+						APIKeyID:          tc.apiKeyID,
 						PermissionsHash:   "old-hash",
 						ToRetireAPIKeyIds: tc.pendingRecords,
 					},
 				},
 			}
 
-			// Register expected Update calls in order. Park calls (onto the incoming output) must all
-			// precede the remove call; NotBefore enforces the ordering.
-			var prevCall *mock.Call
-			for range tc.wantCalls - 1 {
-				c := bulker.On("Update", mock.Anything, mock.Anything, mock.Anything, isParkOnto(incomingOutputName), mock.Anything).
-					Return(nil).Once()
-				if prevCall != nil {
-					c.NotBefore(prevCall)
-				}
-				prevCall = c
-			}
-			removeCall := bulker.On("Update", mock.Anything, mock.Anything, mock.Anything, isRemoveOf(removedOutputName), mock.Anything).
-				Return(nil).Once()
-			if prevCall != nil {
-				removeCall.NotBefore(prevCall)
-			}
+			bulker.On("Update", mock.Anything, dl.FleetAgents, agent.Id, mock.Anything, mock.Anything).Return(nil).Once()
 
 			err := incomingOutput.Prepare(context.Background(), logger, bulker, agent, policyMap)
 			require.NoError(t, err)
 
-			require.Len(t, bulker.Calls, tc.wantCalls)
+			require.Len(t, bulker.Calls, 1, "retiring a removed output must be a single update")
+			body, ok := bulker.Calls[0].Arguments.Get(3).([]byte)
+			require.True(t, ok, "Update body must be []byte")
+			var req struct {
+				Script struct {
+					Source string         `json:"source"`
+					Params map[string]any `json:"params"`
+				} `json:"script"`
+			}
+			require.NoError(t, json.Unmarshal(body, &req))
+			assert.Equal(t, retireRemovedOutputScript, req.Script.Source)
+			assert.Equal(t, incomingOutputName, req.Script.Params["output_name"])
+			assert.Equal(t, removedOutputName, req.Script.Params["removed_output_name"])
+			assert.NotContains(t, req.Script.Params, dl.FieldPolicyOutputToRetireAPIKeyIDs)
 
-			// If there were pending records, verify the first call transferred one of them.
-			if len(tc.pendingRecords) > 0 {
-				transferBody, ok := bulker.Calls[0].Arguments.Get(3).([]byte)
-				require.True(t, ok, "first Update body must be []byte")
-				transferParams := parseParkParams(t, transferBody)
-				transferRecord, ok := transferParams[dl.FieldPolicyOutputToRetireAPIKeyIDs].(map[string]any)
-				require.True(t, ok, "first Update must be a transfer of the pending record")
-				assert.Equal(t, pendingKeyID, transferRecord["id"])
+			if tc.apiKeyID == "" {
+				assert.Nil(t, req.Script.Params["active"])
+			} else {
+				active, ok := req.Script.Params["active"].(map[string]any)
+				require.True(t, ok, "active must be a retirement record map")
+				assert.Equal(t, removedKeyID, active["id"])
+				assert.Equal(t, removedOutputName, active["output"])
+				assert.Equal(t, OutputTypeOTLP, active["output_type"])
+				assert.Equal(t, removedSecretID, active["secret_id"])
+				assert.NotEmpty(t, active["retired_at"])
 			}
 
-			// The second-to-last call parks the removed output's active key onto the incoming output.
-			// Requirement (a): this call precedes the remove — enforced by NotBefore above.
-			parkBody, ok := bulker.Calls[tc.wantCalls-2].Arguments.Get(3).([]byte)
-			require.True(t, ok, "park Update body must be []byte")
-			parkParams := parseParkParams(t, parkBody)
-			parkRecord, ok := parkParams[dl.FieldPolicyOutputToRetireAPIKeyIDs].(map[string]any)
-			require.True(t, ok, "park body must contain a retirement record map")
-			assert.Equal(t, removedKeyID, parkRecord["id"])
-			assert.Equal(t, removedOutputName, parkRecord["output"])
-			assert.Equal(t, OutputTypeOTLP, parkRecord["output_type"])
-			assert.Equal(t, removedSecretID, parkRecord["secret_id"])
-			assert.NotEmpty(t, parkRecord["retired_at"])
-
-			// Requirement (b): the removed output is gone; the incoming output is present.
+			// The removed output is gone; the incoming output is present.
 			assert.NotContains(t, agent.Outputs, removedOutputName, "removed output must be deleted from agent.Outputs")
 			assert.Contains(t, agent.Outputs, incomingOutputName, "incoming output must be present in agent.Outputs")
 
@@ -1085,9 +1037,11 @@ type agentUpdateScript struct {
 	Script struct {
 		Source string `json:"source"`
 		Params struct {
-			OutputName string                        `json:"output_name"`
-			ToRetire   *model.ToRetireAPIKeyIdsItems `json:"to_retire_api_key_ids"`
-			APIKeyID   *string                       `json:"api_key_id"`
+			OutputName        string                        `json:"output_name"`
+			RemovedOutputName string                        `json:"removed_output_name"`
+			Active            *model.ToRetireAPIKeyIdsItems `json:"active"`
+			ToRetire          *model.ToRetireAPIKeyIdsItems `json:"to_retire_api_key_ids"`
+			APIKeyID          *string                       `json:"api_key_id"`
 		} `json:"params"`
 	} `json:"script"`
 }
@@ -1134,24 +1088,25 @@ func TestPolicyOutputPrepareWithoutAPIKey(t *testing.T) {
 		output := Output{Name: "kafka", Type: OutputTypeKafka}
 		require.NoError(t, output.Prepare(t.Context(), logger, bulker, agent, outputMap))
 
-		parked := map[string]model.ToRetireAPIKeyIdsItems{}
-		var removed []string
+		// One update per removed output; stored pending records (oldRemoteKey) are moved by the
+		// script itself, so only the active key is sent as a param.
+		require.Len(t, *updates, 2)
+		active := map[string]model.ToRetireAPIKeyIdsItems{}
+		removed := make([]string, 0, len(*updates))
 		for _, u := range *updates {
-			if u.Script.Params.ToRetire != nil {
-				assert.Equal(t, "kafka", u.Script.Params.OutputName)
-				parked[u.Script.Params.ToRetire.ID] = *u.Script.Params.ToRetire
-				continue
-			}
-			assert.Contains(t, u.Script.Source, "remove(params.output_name)")
-			removed = append(removed, u.Script.Params.OutputName)
+			assert.Equal(t, retireRemovedOutputScript, u.Script.Source)
+			assert.Equal(t, "kafka", u.Script.Params.OutputName)
+			assert.Nil(t, u.Script.Params.ToRetire)
+			require.NotNil(t, u.Script.Params.Active)
+			removed = append(removed, u.Script.Params.RemovedOutputName)
+			active[u.Script.Params.Active.ID] = *u.Script.Params.Active
 		}
 		assert.ElementsMatch(t, []string{"default", "remote"}, removed)
-		require.Len(t, parked, 3)
+		require.Len(t, active, 2)
 		assert.Equal(t, model.ToRetireAPIKeyIdsItems{
-			ID: "key1", RetiredAt: parked["key1"].RetiredAt, Output: "default", OutputType: OutputTypeElasticsearch, SecretID: secretID,
-		}, parked["key1"])
-		assert.Equal(t, "remote", parked["remoteKey1"].Output)
-		assert.Equal(t, "remote", parked["oldRemoteKey"].Output)
+			ID: "key1", RetiredAt: active["key1"].RetiredAt, Output: "default", OutputType: OutputTypeElasticsearch, SecretID: secretID,
+		}, active["key1"])
+		assert.Equal(t, "remote", active["remoteKey1"].Output)
 
 		assert.Equal(t, []string{"kafka"}, slices.Sorted(maps.Keys(agent.Outputs)))
 		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
