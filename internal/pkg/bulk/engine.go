@@ -5,6 +5,7 @@
 package bulk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,7 @@ type Bulker struct {
 	ch                    chan *bulkT
 	opts                  bulkOptT
 	blkPool               sync.Pool
+	flushBufPool          sync.Pool
 	apikeyLimit           *semaphore.Weighted
 	readSecretsLimit      *semaphore.Weighted
 	tracer                *apm.Tracer
@@ -115,6 +117,18 @@ const (
 	defaultApikeyMaxReqSize               = 100 * 1024 * 1024
 	defaultFlushContextTimeout            = time.Minute * 1
 	defaultMaxPendingBulkDispatches int64 = 0 // 0 means no limit
+
+	// maxBlkBufCap is the maximum capacity for a pooled block buffer (64 KiB).
+	// This heuristic value matches the common Go sync.Pool cap (as in fmt and
+	// encoding/json) to cover normal single-item operations and let GC reclaim
+	// large documents.
+	maxBlkBufCap = 64 << 10
+
+	// maxFlushBufCap is the maximum capacity for a pooled flush buffer (1 MiB).
+	// This heuristic value covers normal batches and bounds idle memory. Above this
+	// limit, the cost of a new buffer allocation is small compared to the
+	// Elasticsearch request.
+	maxFlushBufCap = 1 << 20
 )
 
 func NewBulker(es esapi.Transport, tracer *apm.Tracer, opts ...BulkOpt) *Bulker {
@@ -130,6 +144,7 @@ func NewBulker(es esapi.Transport, tracer *apm.Tracer, opts ...BulkOpt) *Bulker 
 		es:                    es,
 		ch:                    make(chan *bulkT, bopts.blockQueueSz),
 		blkPool:               sync.Pool{New: poolFunc},
+		flushBufPool:          sync.Pool{New: func() any { return new(bytes.Buffer) }},
 		apikeyLimit:           semaphore.NewWeighted(int64(bopts.apikeyMaxParallel)),
 		tracer:                tracer,
 		remoteOutputConfigMap: make(map[string]map[string]interface{}),
@@ -637,7 +652,20 @@ func (b *Bulker) newBlk(action actionT, opts optionsT) *bulkT {
 
 func (b *Bulker) freeBlk(blk *bulkT) {
 	blk.reset()
+	// Replace a large buffer so the pool does not hold it across GC cycles.
+	if blk.buf.Cap() > maxBlkBufCap {
+		blk.buf = Buf{}
+	}
 	b.blkPool.Put(blk)
+}
+
+func (b *Bulker) putFlushBuf(buf *bytes.Buffer) {
+	// Discard a large buffer so the pool does not hold it across GC cycles.
+	if buf.Cap() > maxFlushBufCap {
+		return
+	}
+	buf.Reset()
+	b.flushBufPool.Put(buf)
 }
 
 func (b *Bulker) validateIndex(index string) error {

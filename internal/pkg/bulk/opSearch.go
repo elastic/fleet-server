@@ -131,8 +131,10 @@ func (b *Bulker) flushSearch(ctx context.Context, queue queueT) error {
 		bufSz = queue.pending
 	}
 
-	var buf bytes.Buffer
+	buf := b.flushBufPool.Get().(*bytes.Buffer) //nolint:errcheck // we control what is placed in the pool
+	buf.Reset()
 	buf.Grow(bufSz)
+	defer b.putFlushBuf(buf)
 
 	queueCnt := 0
 	links := []apm.SpanLink{}
@@ -311,8 +313,10 @@ func (b *Bulker) flushEnrollSearch(ctx context.Context, queue queueT) error {
 	// Build msearch body from canonical items only.
 	const kRoughEstimatePerItem = 256
 	bufSz := max(len(canonicals)*kRoughEstimatePerItem, queue.pending)
-	var buf bytes.Buffer
+	buf := b.flushBufPool.Get().(*bytes.Buffer) //nolint:errcheck // we control what is placed in the pool
+	buf.Reset()
 	buf.Grow(bufSz)
+	defer b.putFlushBuf(buf)
 
 	for _, n := range canonicals {
 		buf.Write(n.buf.Bytes())
