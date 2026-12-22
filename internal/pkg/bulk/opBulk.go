@@ -175,12 +175,10 @@ func (b *Bulker) flushBulk(ctx context.Context, queue queueT) error {
 		bufSz = queue.pending
 	}
 
-	var buf bytes.Buffer
+	buf := b.flushBufPool.Get().(*bytes.Buffer) //nolint:errcheck // we control what is placed in the pool
+	buf.Reset()
 	buf.Grow(bufSz)
-<<<<<<< HEAD
-=======
 	defer b.putFlushBuf(buf)
->>>>>>> 28cbcf3 (Cap pooled bulk buffer sizes to reduce memory retention (#8396))
 
 	queueCnt := 0
 	links := []apm.SpanLink{}
