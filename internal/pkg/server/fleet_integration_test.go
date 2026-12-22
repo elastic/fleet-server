@@ -889,9 +889,8 @@ func Test_Agent_Enrollment_Id_Invalidated_API_key(t *testing.T) {
 	firstEnroll := EnrollAgent(t, ctx, srv, enrollBodyWEnrollmentID)
 
 	agent, err := dl.GetAgent(ctx, srv.bulker, firstEnroll.Item.Id)
-	if err != nil {
-		t.Log("first agent not found")
-	}
+	require.NoError(t, err)
+	require.NotEmpty(t, agent.AccessAPIKeyID)
 
 	// invalidate first api key to verify if second enroll works like this
 	t.Log("invalidate the first agent api key")
