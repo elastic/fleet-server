@@ -342,6 +342,11 @@ func (m *simpleMonitorT) Run(ctx context.Context) (err error) {
 				if m.tracer != nil {
 					trans.End()
 				}
+				// The checkpoint was not advanced, so WaitAdvance would return immediately and the
+				// same search would be retried in a tight loop. Back off before the next attempt.
+				if sleepErr := sleep.WithContext(ctx, retryDelay); sleepErr != nil {
+					return sleepErr
+				}
 				break
 			}
 
@@ -445,11 +450,10 @@ func (m *simpleMonitorT) search(ctx context.Context, tmpl *dsl.Tmpl, params map[
 		err = es.TranslateError(res.StatusCode, esres.Error)
 	}
 
+	// Errors (including index_not_found and shard unavailability) are returned to the caller
+	// rather than treated as zero hits: a nil result would let the caller advance the checkpoint
+	// past documents that were never fetched.
 	if err != nil {
-		if errors.Is(err, es.ErrIndexNotFound) {
-			m.log.Debug().Msg(es.ErrIndexNotFound.Error())
-			return nil, nil
-		}
 		return nil, err
 	}
 
