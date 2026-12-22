@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -782,5 +783,121 @@ func TestReadRaw(t *testing.T) {
 			gotSource := string(item.Source)
 			assert.Equal(t, tt.wantSource, gotSource)
 		})
+	}
+}
+
+func TestReadRawBatch(t *testing.T) {
+	calls := []struct {
+		id            string
+		doc           json.RawMessage
+		wantSource    string
+		wantErr       error
+		wantErrType   string
+		wantErrStatus int
+	}{
+		{
+			id:         "agent-found",
+			doc:        json.RawMessage(`{"_index":".fleet-agents","_id":"agent-found","found":true,"_source":{"active":true}}`),
+			wantSource: `{"active":true}`,
+		},
+		{
+			id:      "agent-missing",
+			doc:     json.RawMessage(`{"_index":".fleet-agents","_id":"agent-missing","found":false}`),
+			wantErr: es.ErrElasticNotFound,
+		},
+		{
+			id:            "agent-rejected",
+			doc:           json.RawMessage(`{"_index":".fleet-agents","_id":"agent-rejected","error":{"type":"es_rejected_execution_exception","reason":"rejected"}}`),
+			wantErrType:   "es_rejected_execution_exception",
+			wantErrStatus: http.StatusTooManyRequests,
+		},
+	}
+
+	docsByID := make(map[string]json.RawMessage, len(calls))
+	for _, call := range calls {
+		docsByID[call.id] = call.doc
+	}
+
+	var requests atomic.Int32
+	transport := performFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+
+		var mgetReq struct {
+			Docs []struct {
+				Index string `json:"_index"`
+				ID    string `json:"_id"`
+			} `json:"docs"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&mgetReq); err != nil {
+			return nil, err
+		}
+
+		items := make([]json.RawMessage, 0, len(mgetReq.Docs))
+		for _, doc := range mgetReq.Docs {
+			item, ok := docsByID[doc.ID]
+			if !ok {
+				return nil, fmt.Errorf("unexpected doc ID %q", doc.ID)
+			}
+			items = append(items, item)
+		}
+
+		body, err := json.Marshal(struct {
+			Docs []json.RawMessage `json:"docs"`
+		}{Docs: items})
+		if err != nil {
+			return nil, err
+		}
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(body)),
+		}
+		return resp, nil
+	})
+
+	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+	ctx := runBulker(t, bulker)
+
+	type readResult struct {
+		item *MgetResponseItem
+		err  error
+	}
+	results := make([]readResult, len(calls))
+
+	var wg sync.WaitGroup
+	for i, call := range calls {
+		wg.Go(func() {
+			item, err := bulker.ReadRaw(ctx, ".fleet-agents", call.id, WithFlushAfter(len(calls)))
+			results[i] = readResult{item: item, err: err}
+		})
+	}
+	wg.Wait()
+
+	gotRequests := requests.Load()
+	assert.Equal(t, int32(1), gotRequests)
+
+	for i, call := range calls {
+		res := results[i]
+		if call.wantErr != nil || call.wantErrType != "" {
+			require.Error(t, res.err, "doc %s", call.id)
+			assert.Nil(t, res.item, "doc %s", call.id)
+
+			if call.wantErr != nil {
+				assert.ErrorIs(t, res.err, call.wantErr, "doc %s", call.id)
+			}
+			if call.wantErrType != "" {
+				esErr, ok := errors.AsType[*es.ErrElastic](res.err)
+				require.True(t, ok, "doc %s", call.id)
+				assert.Equal(t, call.wantErrType, esErr.Type, "doc %s", call.id)
+				assert.Equal(t, call.wantErrStatus, esErr.Status, "doc %s", call.id)
+			}
+			continue
+		}
+
+		require.NoError(t, res.err, "doc %s", call.id)
+		require.NotNil(t, res.item, "doc %s", call.id)
+
+		gotSource := string(res.item.Source)
+		assert.Equal(t, call.wantSource, gotSource, "doc %s", call.id)
 	}
 }
