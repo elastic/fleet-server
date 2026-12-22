@@ -23,7 +23,7 @@ var (
 	_ easyjson.Marshaler
 )
 
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(in *jlexer.Lexer, out *bulkStubItem) {
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(in *jlexer.Lexer, out *bulkIndexerResponse) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -36,151 +36,19 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(in *jlex
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
-		switch key {
-		case "index":
-			if in.IsNull() {
-				in.Skip()
-				out.Index = nil
-			} else {
-				if out.Index == nil {
-					out.Index = new(BulkIndexerResponseItem)
-				}
-				(*out.Index).UnmarshalEasyJSON(in)
-			}
-		case "delete":
-			if in.IsNull() {
-				in.Skip()
-				out.Delete = nil
-			} else {
-				if out.Delete == nil {
-					out.Delete = new(BulkIndexerResponseItem)
-				}
-				(*out.Delete).UnmarshalEasyJSON(in)
-			}
-		case "create":
-			if in.IsNull() {
-				in.Skip()
-				out.Create = nil
-			} else {
-				if out.Create == nil {
-					out.Create = new(BulkIndexerResponseItem)
-				}
-				(*out.Create).UnmarshalEasyJSON(in)
-			}
-		case "update":
-			if in.IsNull() {
-				in.Skip()
-				out.Update = nil
-			} else {
-				if out.Update == nil {
-					out.Update = new(BulkIndexerResponseItem)
-				}
-				(*out.Update).UnmarshalEasyJSON(in)
-			}
-		default:
-			in.SkipRecursive()
-		}
-		in.WantComma()
-	}
-	in.Delim('}')
-	if isTopLevel {
-		in.Consumed()
-	}
-}
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(out *jwriter.Writer, in bulkStubItem) {
-	out.RawByte('{')
-	first := true
-	_ = first
-	{
-		const prefix string = ",\"index\":"
-		out.RawString(prefix[1:])
-		if in.Index == nil {
-			out.RawString("null")
-		} else {
-			(*in.Index).MarshalEasyJSON(out)
-		}
-	}
-	{
-		const prefix string = ",\"delete\":"
-		out.RawString(prefix)
-		if in.Delete == nil {
-			out.RawString("null")
-		} else {
-			(*in.Delete).MarshalEasyJSON(out)
-		}
-	}
-	{
-		const prefix string = ",\"create\":"
-		out.RawString(prefix)
-		if in.Create == nil {
-			out.RawString("null")
-		} else {
-			(*in.Create).MarshalEasyJSON(out)
-		}
-	}
-	{
-		const prefix string = ",\"update\":"
-		out.RawString(prefix)
-		if in.Update == nil {
-			out.RawString("null")
-		} else {
-			(*in.Update).MarshalEasyJSON(out)
-		}
-	}
-	out.RawByte('}')
-}
-
-// MarshalJSON supports json.Marshaler interface
-func (v bulkStubItem) MarshalJSON() ([]byte, error) {
-	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(&w, v)
-	return w.Buffer.BuildBytes(), w.Error
-}
-
-// MarshalEasyJSON supports easyjson.Marshaler interface
-func (v bulkStubItem) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(w, v)
-}
-
-// UnmarshalJSON supports json.Unmarshaler interface
-func (v *bulkStubItem) UnmarshalJSON(data []byte) error {
-	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(&r, v)
-	return r.Error()
-}
-
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
-func (v *bulkStubItem) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(l, v)
-}
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(in *jlexer.Lexer, out *bulkIndexerResponse) {
-	isTopLevel := in.IsStart()
-	if in.IsNull() {
-		if isTopLevel {
-			in.Consumed()
-		}
-		in.Skip()
-		return
-	}
-	in.Delim('{')
-	for !in.IsDelim('}') {
-		key := in.UnsafeFieldName(false)
-		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "took":
-			out.Took = int(in.Int())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Took = int(in.Int())
+			}
 		case "errors":
-			out.HasErrors = bool(in.Bool())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.HasErrors = bool(in.Bool())
+			}
 		case "items":
 			if in.IsNull() {
 				in.Skip()
@@ -198,7 +66,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(in *jle
 				}
 				for !in.IsDelim(']') {
 					var v1 bulkStubItem
-					(v1).UnmarshalEasyJSON(in)
+					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(in, &v1)
 					out.Items = append(out.Items, v1)
 					in.WantComma()
 				}
@@ -214,7 +82,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(in *jle
 		in.Consumed()
 	}
 }
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(out *jwriter.Writer, in bulkIndexerResponse) {
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(out *jwriter.Writer, in bulkIndexerResponse) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -237,7 +105,7 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(out *jw
 				if v2 > 0 {
 					out.RawByte(',')
 				}
-				(v3).MarshalEasyJSON(out)
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(out, v3)
 			}
 			out.RawByte(']')
 		}
@@ -248,27 +116,27 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(out *jw
 // MarshalJSON supports json.Marshaler interface
 func (v bulkIndexerResponse) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(&w, v)
+	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v bulkIndexerResponse) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(w, v)
+	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *bulkIndexerResponse) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(&r, v)
+	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *bulkIndexerResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(l, v)
+	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk(l, v)
 }
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in *jlexer.Lexer, out *MsearchResponseItem) {
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk1(in *jlexer.Lexer, out *bulkStubItem) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -281,18 +149,300 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in *jle
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
+		switch key {
+		case "index":
+			if in.IsNull() {
+				in.Skip()
+				out.Index = nil
+			} else {
+				if out.Index == nil {
+					out.Index = new(BulkIndexerResponseItem)
+				}
+				easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in, out.Index)
+			}
+		case "delete":
+			if in.IsNull() {
+				in.Skip()
+				out.Delete = nil
+			} else {
+				if out.Delete == nil {
+					out.Delete = new(BulkIndexerResponseItem)
+				}
+				easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in, out.Delete)
+			}
+		case "create":
+			if in.IsNull() {
+				in.Skip()
+				out.Create = nil
+			} else {
+				if out.Create == nil {
+					out.Create = new(BulkIndexerResponseItem)
+				}
+				easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in, out.Create)
+			}
+		case "update":
+			if in.IsNull() {
+				in.Skip()
+				out.Update = nil
+			} else {
+				if out.Update == nil {
+					out.Update = new(BulkIndexerResponseItem)
+				}
+				easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in, out.Update)
+			}
+		default:
+			in.SkipRecursive()
 		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk1(out *jwriter.Writer, in bulkStubItem) {
+	out.RawByte('{')
+	first := true
+	_ = first
+	{
+		const prefix string = ",\"index\":"
+		out.RawString(prefix[1:])
+		if in.Index == nil {
+			out.RawString("null")
+		} else {
+			easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out, *in.Index)
+		}
+	}
+	{
+		const prefix string = ",\"delete\":"
+		out.RawString(prefix)
+		if in.Delete == nil {
+			out.RawString("null")
+		} else {
+			easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out, *in.Delete)
+		}
+	}
+	{
+		const prefix string = ",\"create\":"
+		out.RawString(prefix)
+		if in.Create == nil {
+			out.RawString("null")
+		} else {
+			easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out, *in.Create)
+		}
+	}
+	{
+		const prefix string = ",\"update\":"
+		out.RawString(prefix)
+		if in.Update == nil {
+			out.RawString("null")
+		} else {
+			easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out, *in.Update)
+		}
+	}
+	out.RawByte('}')
+}
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in *jlexer.Lexer, out *BulkIndexerResponseItem) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
+		switch key {
+		case "_id":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DocumentID = string(in.String())
+			}
+		case "status":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Status = int(in.Int())
+			}
+		case "error":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				if data := in.Raw(); in.Ok() {
+					in.AddError((out.Error).UnmarshalJSON(data))
+				}
+			}
+		default:
+			in.SkipRecursive()
+		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out *jwriter.Writer, in BulkIndexerResponseItem) {
+	out.RawByte('{')
+	first := true
+	_ = first
+	{
+		const prefix string = ",\"_id\":"
+		out.RawString(prefix[1:])
+		out.String(string(in.DocumentID))
+	}
+	{
+		const prefix string = ",\"status\":"
+		out.RawString(prefix)
+		out.Int(int(in.Status))
+	}
+	if len(in.Error) != 0 {
+		const prefix string = ",\"error\":"
+		out.RawString(prefix)
+		out.Raw((in.Error).MarshalJSON())
+	}
+	out.RawByte('}')
+}
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(in *jlexer.Lexer, out *MsearchResponse) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
+		switch key {
+		case "responses":
+			if in.IsNull() {
+				in.Skip()
+				out.Responses = nil
+			} else {
+				in.Delim('[')
+				if out.Responses == nil {
+					if !in.IsDelim(']') {
+						out.Responses = make([]MsearchResponseItem, 0, 0)
+					} else {
+						out.Responses = []MsearchResponseItem{}
+					}
+				} else {
+					out.Responses = (out.Responses)[:0]
+				}
+				for !in.IsDelim(']') {
+					var v4 MsearchResponseItem
+					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk4(in, &v4)
+					out.Responses = append(out.Responses, v4)
+					in.WantComma()
+				}
+				in.Delim(']')
+			}
+		case "took":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Took = int(in.Int())
+			}
+		default:
+			in.SkipRecursive()
+		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(out *jwriter.Writer, in MsearchResponse) {
+	out.RawByte('{')
+	first := true
+	_ = first
+	{
+		const prefix string = ",\"responses\":"
+		out.RawString(prefix[1:])
+		if in.Responses == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
+			out.RawString("null")
+		} else {
+			out.RawByte('[')
+			for v5, v6 := range in.Responses {
+				if v5 > 0 {
+					out.RawByte(',')
+				}
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk4(out, v6)
+			}
+			out.RawByte(']')
+		}
+	}
+	{
+		const prefix string = ",\"took\":"
+		out.RawString(prefix)
+		out.Int(int(in.Took))
+	}
+	out.RawByte('}')
+}
+
+// MarshalJSON supports json.Marshaler interface
+func (v MsearchResponse) MarshalJSON() ([]byte, error) {
+	w := jwriter.Writer{}
+	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(&w, v)
+	return w.Buffer.BuildBytes(), w.Error
+}
+
+// MarshalEasyJSON supports easyjson.Marshaler interface
+func (v MsearchResponse) MarshalEasyJSON(w *jwriter.Writer) {
+	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(w, v)
+}
+
+// UnmarshalJSON supports json.Unmarshaler interface
+func (v *MsearchResponse) UnmarshalJSON(data []byte) error {
+	r := jlexer.Lexer{Data: data}
+	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(&r, v)
+	return r.Error()
+}
+
+// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
+func (v *MsearchResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
+	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(l, v)
+}
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk4(in *jlexer.Lexer, out *MsearchResponseItem) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
 		switch key {
 		case "status":
-			out.Status = int(in.Int())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Status = int(in.Int())
+			}
 		case "took":
-			out.Took = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Took = uint64(in.Uint64())
+			}
 		case "timed_out":
-			out.TimedOut = bool(in.Bool())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.TimedOut = bool(in.Bool())
+			}
 		case "_shards":
 			easyjsonCef4e921Decode(in, &out.Shards)
 		case "hits":
@@ -310,16 +460,20 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in *jle
 				for !in.IsDelim('}') {
 					key := string(in.String())
 					in.WantColon()
-					var v4 es.Aggregation
-					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs1(in, &v4)
-					(out.Aggregations)[key] = v4
+					var v7 es.Aggregation
+					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs1(in, &v7)
+					(out.Aggregations)[key] = v7
 					in.WantComma()
 				}
 				in.Delim('}')
 			}
 		case "error":
-			if data := in.Raw(); in.Ok() {
-				in.AddError((out.Error).UnmarshalJSON(data))
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				if data := in.Raw(); in.Ok() {
+					in.AddError((out.Error).UnmarshalJSON(data))
+				}
 			}
 		default:
 			in.SkipRecursive()
@@ -331,7 +485,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(in *jle
 		in.Consumed()
 	}
 }
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out *jwriter.Writer, in MsearchResponseItem) {
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk4(out *jwriter.Writer, in MsearchResponseItem) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -365,16 +519,16 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out *jw
 		out.RawString(prefix)
 		{
 			out.RawByte('{')
-			v5First := true
-			for v5Name, v5Value := range in.Aggregations {
-				if v5First {
-					v5First = false
+			v8First := true
+			for v8Name, v8Value := range in.Aggregations {
+				if v8First {
+					v8First = false
 				} else {
 					out.RawByte(',')
 				}
-				out.String(string(v5Name))
+				out.String(string(v8Name))
 				out.RawByte(':')
-				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs1(out, v5Value)
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs1(out, v8Value)
 			}
 			out.RawByte('}')
 		}
@@ -385,30 +539,6 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(out *jw
 		out.Raw((in.Error).MarshalJSON())
 	}
 	out.RawByte('}')
-}
-
-// MarshalJSON supports json.Marshaler interface
-func (v MsearchResponseItem) MarshalJSON() ([]byte, error) {
-	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(&w, v)
-	return w.Buffer.BuildBytes(), w.Error
-}
-
-// MarshalEasyJSON supports easyjson.Marshaler interface
-func (v MsearchResponseItem) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk2(w, v)
-}
-
-// UnmarshalJSON supports json.Unmarshaler interface
-func (v *MsearchResponseItem) UnmarshalJSON(data []byte) error {
-	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(&r, v)
-	return r.Error()
-}
-
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
-func (v *MsearchResponseItem) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk2(l, v)
 }
 func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs1(in *jlexer.Lexer, out *es.Aggregation) {
 	isTopLevel := in.IsStart()
@@ -423,18 +553,25 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs1(in *jlexe
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "value":
-			out.Value = float64(in.Float64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Value = float64(in.Float64())
+			}
 		case "doc_count_error_upper_bound":
-			out.DocCountErrorUpperBound = int64(in.Int64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DocCountErrorUpperBound = int64(in.Int64())
+			}
 		case "sum_other_doc_count":
-			out.SumOtherDocCount = int64(in.Int64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.SumOtherDocCount = int64(in.Int64())
+			}
 		case "buckets":
 			if in.IsNull() {
 				in.Skip()
@@ -451,11 +588,15 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs1(in *jlexe
 					out.Buckets = (out.Buckets)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v6 es.Bucket
-					if data := in.Raw(); in.Ok() {
-						in.AddError((v6).UnmarshalJSON(data))
+					var v9 es.Bucket
+					if in.IsNull() {
+						in.Skip()
+					} else {
+						if data := in.Raw(); in.Ok() {
+							in.AddError((v9).UnmarshalJSON(data))
+						}
 					}
-					out.Buckets = append(out.Buckets, v6)
+					out.Buckets = append(out.Buckets, v9)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -494,11 +635,11 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs1(out *jwri
 		out.RawString(prefix)
 		{
 			out.RawByte('[')
-			for v7, v8 := range in.Buckets {
-				if v7 > 0 {
+			for v10, v11 := range in.Buckets {
+				if v10 > 0 {
 					out.RawByte(',')
 				}
-				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs2(out, v8)
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs2(out, v11)
 			}
 			out.RawByte(']')
 		}
@@ -518,16 +659,19 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs2(in *jlexe
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "key":
-			out.Key = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Key = string(in.String())
+			}
 		case "doc_count":
-			out.DocCount = int64(in.Int64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DocCount = int64(in.Int64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -567,11 +711,6 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs(in *jlexer
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "hits":
 			if in.IsNull() {
@@ -589,9 +728,9 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs(in *jlexer
 					out.Hits = (out.Hits)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v9 es.HitT
-					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs3(in, &v9)
-					out.Hits = append(out.Hits, v9)
+					var v12 es.HitT
+					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs3(in, &v12)
+					out.Hits = append(out.Hits, v12)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -606,7 +745,11 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs(in *jlexer
 				if out.MaxScore == nil {
 					out.MaxScore = new(float64)
 				}
-				*out.MaxScore = float64(in.Float64())
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					*out.MaxScore = float64(in.Float64())
+				}
 			}
 		default:
 			in.SkipRecursive()
@@ -629,11 +772,11 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs(out *jwrit
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v10, v11 := range in.Hits {
-				if v10 > 0 {
+			for v13, v14 := range in.Hits {
+				if v13 > 0 {
 					out.RawByte(',')
 				}
-				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs3(out, v11)
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs3(out, v14)
 			}
 			out.RawByte(']')
 		}
@@ -670,16 +813,19 @@ func easyjsonCef4e921Decode1(in *jlexer.Lexer, out *struct {
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "relation":
-			out.Relation = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Relation = string(in.String())
+			}
 		case "value":
-			out.Value = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Value = uint64(in.Uint64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -722,23 +868,38 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs3(in *jlexe
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "_id":
-			out.ID = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.ID = string(in.String())
+			}
 		case "_seq_no":
-			out.SeqNo = int64(in.Int64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.SeqNo = int64(in.Int64())
+			}
 		case "version":
-			out.Version = int64(in.Int64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Version = int64(in.Int64())
+			}
 		case "_index":
-			out.Index = string(in.String())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Index = string(in.String())
+			}
 		case "_source":
-			if data := in.Raw(); in.Ok() {
-				in.AddError((out.Source).UnmarshalJSON(data))
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				if data := in.Raw(); in.Ok() {
+					in.AddError((out.Source).UnmarshalJSON(data))
+				}
 			}
 		case "_score":
 			if in.IsNull() {
@@ -748,7 +909,11 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs3(in *jlexe
 				if out.Score == nil {
 					out.Score = new(float64)
 				}
-				*out.Score = float64(in.Float64())
+				if in.IsNull() {
+					in.Skip()
+				} else {
+					*out.Score = float64(in.Float64())
+				}
 			}
 		case "fields":
 			if in.IsNull() {
@@ -759,15 +924,15 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgEs3(in *jlexe
 				for !in.IsDelim('}') {
 					key := string(in.String())
 					in.WantColon()
-					var v12 interface{}
-					if m, ok := v12.(easyjson.Unmarshaler); ok {
+					var v15 interface{}
+					if m, ok := v15.(easyjson.Unmarshaler); ok {
 						m.UnmarshalEasyJSON(in)
-					} else if m, ok := v12.(json.Unmarshaler); ok {
+					} else if m, ok := v15.(json.Unmarshaler); ok {
 						_ = m.UnmarshalJSON(in.Raw())
 					} else {
-						v12 = in.Interface()
+						v15 = in.Interface()
 					}
-					(out.Fields)[key] = v12
+					(out.Fields)[key] = v15
 					in.WantComma()
 				}
 				in.Delim('}')
@@ -827,21 +992,21 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgEs3(out *jwri
 			out.RawString(`null`)
 		} else {
 			out.RawByte('{')
-			v13First := true
-			for v13Name, v13Value := range in.Fields {
-				if v13First {
-					v13First = false
+			v16First := true
+			for v16Name, v16Value := range in.Fields {
+				if v16First {
+					v16First = false
 				} else {
 					out.RawByte(',')
 				}
-				out.String(string(v13Name))
+				out.String(string(v16Name))
 				out.RawByte(':')
-				if m, ok := v13Value.(easyjson.Marshaler); ok {
+				if m, ok := v16Value.(easyjson.Marshaler); ok {
 					m.MarshalEasyJSON(out)
-				} else if m, ok := v13Value.(json.Marshaler); ok {
+				} else if m, ok := v16Value.(json.Marshaler); ok {
 					out.Raw(m.MarshalJSON())
 				} else {
-					out.Raw(json.Marshal(v13Value))
+					out.Raw(json.Marshal(v16Value))
 				}
 			}
 			out.RawByte('}')
@@ -867,20 +1032,31 @@ func easyjsonCef4e921Decode(in *jlexer.Lexer, out *struct {
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "total":
-			out.Total = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Total = uint64(in.Uint64())
+			}
 		case "successful":
-			out.Successful = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Successful = uint64(in.Uint64())
+			}
 		case "skipped":
-			out.Skipped = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Skipped = uint64(in.Uint64())
+			}
 		case "failed":
-			out.Failed = uint64(in.Uint64())
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Failed = uint64(in.Uint64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -922,186 +1098,6 @@ func easyjsonCef4e921Encode(out *jwriter.Writer, in struct {
 	}
 	out.RawByte('}')
 }
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(in *jlexer.Lexer, out *MsearchResponse) {
-	isTopLevel := in.IsStart()
-	if in.IsNull() {
-		if isTopLevel {
-			in.Consumed()
-		}
-		in.Skip()
-		return
-	}
-	in.Delim('{')
-	for !in.IsDelim('}') {
-		key := in.UnsafeFieldName(false)
-		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
-		switch key {
-		case "responses":
-			if in.IsNull() {
-				in.Skip()
-				out.Responses = nil
-			} else {
-				in.Delim('[')
-				if out.Responses == nil {
-					if !in.IsDelim(']') {
-						out.Responses = make([]MsearchResponseItem, 0, 0)
-					} else {
-						out.Responses = []MsearchResponseItem{}
-					}
-				} else {
-					out.Responses = (out.Responses)[:0]
-				}
-				for !in.IsDelim(']') {
-					var v14 MsearchResponseItem
-					(v14).UnmarshalEasyJSON(in)
-					out.Responses = append(out.Responses, v14)
-					in.WantComma()
-				}
-				in.Delim(']')
-			}
-		case "took":
-			out.Took = int(in.Int())
-		default:
-			in.SkipRecursive()
-		}
-		in.WantComma()
-	}
-	in.Delim('}')
-	if isTopLevel {
-		in.Consumed()
-	}
-}
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(out *jwriter.Writer, in MsearchResponse) {
-	out.RawByte('{')
-	first := true
-	_ = first
-	{
-		const prefix string = ",\"responses\":"
-		out.RawString(prefix[1:])
-		if in.Responses == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
-			out.RawString("null")
-		} else {
-			out.RawByte('[')
-			for v15, v16 := range in.Responses {
-				if v15 > 0 {
-					out.RawByte(',')
-				}
-				(v16).MarshalEasyJSON(out)
-			}
-			out.RawByte(']')
-		}
-	}
-	{
-		const prefix string = ",\"took\":"
-		out.RawString(prefix)
-		out.Int(int(in.Took))
-	}
-	out.RawByte('}')
-}
-
-// MarshalJSON supports json.Marshaler interface
-func (v MsearchResponse) MarshalJSON() ([]byte, error) {
-	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(&w, v)
-	return w.Buffer.BuildBytes(), w.Error
-}
-
-// MarshalEasyJSON supports easyjson.Marshaler interface
-func (v MsearchResponse) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk3(w, v)
-}
-
-// UnmarshalJSON supports json.Unmarshaler interface
-func (v *MsearchResponse) UnmarshalJSON(data []byte) error {
-	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(&r, v)
-	return r.Error()
-}
-
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
-func (v *MsearchResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk3(l, v)
-}
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk4(in *jlexer.Lexer, out *MgetResponseItem) {
-	isTopLevel := in.IsStart()
-	if in.IsNull() {
-		if isTopLevel {
-			in.Consumed()
-		}
-		in.Skip()
-		return
-	}
-	in.Delim('{')
-	for !in.IsDelim('}') {
-		key := in.UnsafeFieldName(false)
-		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
-		switch key {
-		case "found":
-			out.Found = bool(in.Bool())
-		case "_source":
-			if data := in.Raw(); in.Ok() {
-				in.AddError((out.Source).UnmarshalJSON(data))
-			}
-		default:
-			in.SkipRecursive()
-		}
-		in.WantComma()
-	}
-	in.Delim('}')
-	if isTopLevel {
-		in.Consumed()
-	}
-}
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk4(out *jwriter.Writer, in MgetResponseItem) {
-	out.RawByte('{')
-	first := true
-	_ = first
-	{
-		const prefix string = ",\"found\":"
-		out.RawString(prefix[1:])
-		out.Bool(bool(in.Found))
-	}
-	{
-		const prefix string = ",\"_source\":"
-		out.RawString(prefix)
-		out.Raw((in.Source).MarshalJSON())
-	}
-	out.RawByte('}')
-}
-
-// MarshalJSON supports json.Marshaler interface
-func (v MgetResponseItem) MarshalJSON() ([]byte, error) {
-	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk4(&w, v)
-	return w.Buffer.BuildBytes(), w.Error
-}
-
-// MarshalEasyJSON supports easyjson.Marshaler interface
-func (v MgetResponseItem) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk4(w, v)
-}
-
-// UnmarshalJSON supports json.Unmarshaler interface
-func (v *MgetResponseItem) UnmarshalJSON(data []byte) error {
-	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk4(&r, v)
-	return r.Error()
-}
-
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
-func (v *MgetResponseItem) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk4(l, v)
-}
 func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(in *jlexer.Lexer, out *MgetResponse) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
@@ -1115,11 +1111,6 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(in *jle
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "docs":
 			if in.IsNull() {
@@ -1129,7 +1120,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(in *jle
 				in.Delim('[')
 				if out.Items == nil {
 					if !in.IsDelim(']') {
-						out.Items = make([]MgetResponseItem, 0, 2)
+						out.Items = make([]MgetResponseItem, 0, 1)
 					} else {
 						out.Items = []MgetResponseItem{}
 					}
@@ -1138,7 +1129,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(in *jle
 				}
 				for !in.IsDelim(']') {
 					var v17 MgetResponseItem
-					(v17).UnmarshalEasyJSON(in)
+					easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in, &v17)
 					out.Items = append(out.Items, v17)
 					in.WantComma()
 				}
@@ -1169,7 +1160,7 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk5(out *jw
 				if v18 > 0 {
 					out.RawByte(',')
 				}
-				(v19).MarshalEasyJSON(out)
+				easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(out, v19)
 			}
 			out.RawByte(']')
 		}
@@ -1200,7 +1191,7 @@ func (v *MgetResponse) UnmarshalJSON(data []byte) error {
 func (v *MgetResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(l, v)
 }
-func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in *jlexer.Lexer, out *BulkIndexerResponseItem) {
+func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in *jlexer.Lexer, out *MgetResponseItem) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -1213,19 +1204,38 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in *jle
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
 		in.WantColon()
-		if in.IsNull() {
-			in.Skip()
-			in.WantComma()
-			continue
-		}
 		switch key {
 		case "_id":
-			out.DocumentID = string(in.String())
-		case "status":
-			out.Status = int(in.Int())
-		case "error":
-			if data := in.Raw(); in.Ok() {
-				in.AddError((out.Error).UnmarshalJSON(data))
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.DocumentID = string(in.String())
+			}
+		case "_version":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Version = int64(in.Int64())
+			}
+		case "_seq_no":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.SeqNo = int64(in.Int64())
+			}
+		case "found":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Found = bool(in.Bool())
+			}
+		case "_source":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				if data := in.Raw(); in.Ok() {
+					in.AddError((out.Source).UnmarshalJSON(data))
+				}
 			}
 		default:
 			in.SkipRecursive()
@@ -1237,7 +1247,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in *jle
 		in.Consumed()
 	}
 }
-func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(out *jwriter.Writer, in BulkIndexerResponseItem) {
+func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(out *jwriter.Writer, in MgetResponseItem) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -1247,38 +1257,24 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(out *jw
 		out.String(string(in.DocumentID))
 	}
 	{
-		const prefix string = ",\"status\":"
+		const prefix string = ",\"_version\":"
 		out.RawString(prefix)
-		out.Int(int(in.Status))
+		out.Int64(int64(in.Version))
 	}
-	if len(in.Error) != 0 {
-		const prefix string = ",\"error\":"
+	{
+		const prefix string = ",\"_seq_no\":"
 		out.RawString(prefix)
-		out.Raw((in.Error).MarshalJSON())
+		out.Int64(int64(in.SeqNo))
+	}
+	{
+		const prefix string = ",\"found\":"
+		out.RawString(prefix)
+		out.Bool(bool(in.Found))
+	}
+	{
+		const prefix string = ",\"_source\":"
+		out.RawString(prefix)
+		out.Raw((in.Source).MarshalJSON())
 	}
 	out.RawByte('}')
-}
-
-// MarshalJSON supports json.Marshaler interface
-func (v BulkIndexerResponseItem) MarshalJSON() ([]byte, error) {
-	w := jwriter.Writer{}
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(&w, v)
-	return w.Buffer.BuildBytes(), w.Error
-}
-
-// MarshalEasyJSON supports easyjson.Marshaler interface
-func (v BulkIndexerResponseItem) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(w, v)
-}
-
-// UnmarshalJSON supports json.Unmarshaler interface
-func (v *BulkIndexerResponseItem) UnmarshalJSON(data []byte) error {
-	r := jlexer.Lexer{Data: data}
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(&r, v)
-	return r.Error()
-}
-
-// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
-func (v *BulkIndexerResponseItem) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(l, v)
 }
