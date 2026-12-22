@@ -7,8 +7,10 @@
 package es
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,8 +24,9 @@ func TestErrorTranslation(t *testing.T) {
 		IsErrorExpected bool
 		ExpectedType    string
 		ExpectedReason  string
+		ExpectedStatus  int
 	}{
-		{200, "ok error", []byte("this is ignored"), false, "", ""},
+		{200, "ok error", []byte("this is ignored"), false, "", "", 0},
 		{
 			500,
 			"nil error",
@@ -31,6 +34,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			"",
 			"",
+			0,
 		},
 		{
 			500,
@@ -39,6 +43,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			"",
 			"",
+			0,
 		},
 		{
 			500,
@@ -47,6 +52,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			unknownErrorType,
 			"this will be unknown",
+			0,
 		},
 		{
 			500,
@@ -55,6 +61,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			versionConflictErrorType,
 			"this will have elastic version conflict included",
+			0,
 		},
 		{
 			500,
@@ -63,6 +70,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			unknownErrorType,
 			"this will have elastic not found included",
+			0,
 		},
 		{
 			500,
@@ -71,6 +79,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			unknownErrorType,
 			"this will have invalid body included",
+			0,
 		},
 		{
 			500,
@@ -79,6 +88,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			indexNotFoundErrorType,
 			"this will have index not found included",
+			0,
 		},
 		{
 			500,
@@ -87,6 +97,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			timeoutErrorType,
 			"this will have timeout included",
+			0,
 		},
 		{
 			500,
@@ -95,6 +106,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			unknownErrorType,
 			"this will have generic not found included",
+			0,
 		},
 		{
 			500,
@@ -103,6 +115,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			timeoutErrorType,
 			"this will have timeout_exception included",
+			0,
 		},
 		{
 			500,
@@ -111,6 +124,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			indexNotFoundErrorType,
 			"this will have index_not_found_exception included",
+			0,
 		},
 		{
 			500,
@@ -119,6 +133,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			versionConflictErrorType,
 			"this will have version_conflict_engine_exception included",
+			0,
 		},
 		{
 			500,
@@ -130,6 +145,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			"version_conflict_engine_exception",
 			"some reason",
+			0,
 		},
 		{
 			500,
@@ -141,6 +157,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			"index_not_found_exception",
 			"some reason",
+			0,
 		},
 		{
 			500,
@@ -152,6 +169,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			"timeout_exception",
 			"some reason",
+			0,
 		},
 		{
 			404,
@@ -177,6 +195,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			indexNotFoundErrorType,
 			`no such index [.fleet-actions]`,
+			0,
 		},
 		{
 			404,
@@ -185,6 +204,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			indexNotFoundErrorType,
 			"IndexNotFoundException[no such index [.fleet-actions]]",
+			0,
 		},
 		{
 			409,
@@ -193,6 +213,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			shardRestoringErrorType,
 			"this will have shard_restoring_exception included",
+			0,
 		},
 		{
 			409,
@@ -204,6 +225,52 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			shardRestoringErrorType,
 			"shard is being restored",
+			0,
+		},
+		{
+			NoStatus,
+			"rejected execution without status maps to 429",
+			errorTinBytes(ErrorT{
+				Type:   "es_rejected_execution_exception",
+				Reason: "rejected",
+			}),
+			true,
+			rejectedExecutionErrorType,
+			"rejected",
+			http.StatusTooManyRequests,
+		},
+		{
+			NoStatus,
+			"error caused by rejected execution without status maps to 429",
+			[]byte(`{"type":"unmapped_exception","reason":"wrapped failure","caused_by":{"type":"es_rejected_execution_exception","reason":"rejected"}}`),
+			true,
+			"unmapped_exception",
+			"wrapped failure",
+			http.StatusTooManyRequests,
+		},
+		{
+			NoStatus,
+			"unmapped error type without status falls back to 500",
+			errorTinBytes(ErrorT{
+				Type:   "unmapped_exception",
+				Reason: "some failure",
+			}),
+			true,
+			"unmapped_exception",
+			"some failure",
+			http.StatusInternalServerError,
+		},
+		{
+			NoStatus,
+			"version conflict without status returns ErrElasticVersionConflict",
+			errorTinBytes(ErrorT{
+				Type:   "version_conflict_engine_exception",
+				Reason: "conflict",
+			}),
+			true,
+			versionConflictErrorType,
+			"conflict",
+			0,
 		},
 	}
 
@@ -221,12 +288,17 @@ func TestErrorTranslation(t *testing.T) {
 				require.Equal(t, ErrElasticVersionConflict, err)
 				return
 			}
-			elasticErr, ok := err.(*ErrElastic)
+			elasticErr, ok := errors.AsType[*ErrElastic](err)
 			require.True(t, ok, "elastic error is required")
+			wantStatus := cmp.Or(tc.ExpectedStatus, tc.Status)
+			require.Equal(t, wantStatus, elasticErr.Status)
 			require.Equal(t, tc.ExpectedType, elasticErr.Type)
 			require.Equal(t, tc.ExpectedReason, elasticErr.Reason)
 			if tc.ExpectedType == shardRestoringErrorType {
 				require.True(t, errors.Is(err, ErrShardRestoring))
+			}
+			if tc.ExpectedType == indexNotFoundErrorType {
+				require.ErrorIs(t, err, ErrIndexNotFound)
 			}
 		})
 	}
