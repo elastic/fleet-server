@@ -1,7 +1,8 @@
 # Follow-on actions for dependency update PRs (Dependabot and Renovate). In
 # elastic/fleet-server, changes to dependencies in go.mod require NOTICE.txt and
-# NOTICE-fips.txt to be updated. This workflow applies those follow-on changes to
-# the dependency update branch.
+# NOTICE-fips.txt to be updated. Updates to code generators such as easyjson can
+# also require regenerating Go files. This workflow applies those follow-on
+# changes to the dependency update branch.
 #
 # The committer identity used below ('github-actions[bot]') is listed in
 # `gitIgnoredAuthors` in renovate.json so that these follow-on commits do not make
@@ -24,6 +25,17 @@ jobs:
       # Allow job to write to the branch.
       contents: write
     runs-on: ubuntu-latest
+    env:
+      UPDATED_FILES: |-
+        NOTICE.txt
+        NOTICE-fips.txt
+        testing/go.mod
+        testing/go.sum
+        internal/pkg/bulk/schema_easyjson.go
+        internal/pkg/model/schema.go
+        internal/pkg/api/openapi.gen.go
+        pkg/api/types.gen.go
+        pkg/api/client.gen.go
     steps:
       - uses: actions/checkout@v7
 
@@ -35,22 +47,32 @@ jobs:
         with:
           install-only: true
 
-      - name: update NOTICE.txt and NOTICE-FIPS.txt
-        run: mage check:notice
+      - name: update generated files
+        run: |
+          mage generate
+          mage check:imports
+          mage check:notice
 
       - name: run go mod tidy in testing/
-        run: cd testing; go mod tidy
+        run: cd testing && go mod tidy
 
       - name: check for modified files
         id: check-files
-        run: echo "modified=$(if git diff --quiet HEAD -- NOTICE.txt NOTICE-fips.txt testing/go.mod testing/go.sum; then echo "false"; else echo "true"; fi)" >> $GITHUB_OUTPUT
+        run: |
+          mapfile -t files <<< "$UPDATED_FILES"
+          if git diff --quiet HEAD -- "${files[@]}"; then
+            echo "modified=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "modified=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: commit modified files
         if: steps.check-files.outputs.modified == 'true'
         run: |
+          mapfile -t files <<< "$UPDATED_FILES"
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add NOTICE.txt NOTICE-fips.txt testing/go.mod testing/go.sum
+          git add -- "${files[@]}"
           git remote set-url origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}
           git commit -m "Post dependency update file modifications"
           git push
