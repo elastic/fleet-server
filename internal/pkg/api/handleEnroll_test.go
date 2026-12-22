@@ -1046,9 +1046,9 @@ func TestCheckAgent(t *testing.T) {
 			name:   "active agent is returned",
 			source: []byte(`{"active":true,"policy_id":"policy-1"}`),
 			wantAgent: model.Agent{
-				ESDocument: model.ESDocument{Id: "agent-1"},
-				Active:     true,
-				PolicyID:   "policy-1",
+				Id:       "agent-1",
+				Active:   true,
+				PolicyID: "policy-1",
 			},
 		},
 		{
