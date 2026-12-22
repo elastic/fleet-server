@@ -73,8 +73,11 @@ func (b *Bulker) flushRead(ctx context.Context, queue queueT) error {
 		bufSz = queue.pending + len(rSuffix)
 	}
 
-	buf := bytes.NewBufferString(rPrefix)
-	buf.Grow(bufSz)
+	buf := b.flushBufPool.Get().(*bytes.Buffer) //nolint:errcheck // we control what is placed in the pool
+	buf.Reset()
+	buf.Grow(bufSz + len(rPrefix))
+	buf.WriteString(rPrefix)
+	defer b.putFlushBuf(buf)
 
 	// Each item a JSON array element followed by comma
 	queueCnt := 0
