@@ -482,12 +482,12 @@ func (et *EnrollerT) _checkAgent(ctx context.Context, zlog zerolog.Logger, agent
 	vSpan, vCtx := apm.StartSpan(ctx, "checkAgentID", "validate")
 	defer vSpan.End()
 
-	agent, err := dl.FindAgent(vCtx, et.bulker, dl.QueryAgentByID, dl.FieldID, agentID)
+	agent, err := dl.GetAgent(vCtx, et.bulker, agentID)
 	if err != nil {
 		zlog.Debug().Err(err).
 			Str("ID", agentID).
 			Msg("Agent with ID not found")
-		if !errors.Is(err, dl.ErrNotFound) && !strings.Contains(err.Error(), "no such index") {
+		if !errors.Is(err, dl.ErrNotFound) && !errors.Is(err, es.ErrIndexNotFound) && !strings.Contains(err.Error(), "no such index") {
 			return model.Agent{}, err
 		}
 		return model.Agent{}, nil

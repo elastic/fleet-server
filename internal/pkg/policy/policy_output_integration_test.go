@@ -9,7 +9,6 @@ package policy
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
@@ -118,12 +117,8 @@ func TestRenderUpdatePainlessScript(t *testing.T) {
 			err = bulker.Update(ctx, dl.FleetAgents, agentID, got)
 			require.NoError(t, err, "bulker.Update failed")
 
-			// there is some refresh thing that needs time, I didn't manage to find
-			// how ot fix it at the requests to ES level, thus this timeout here.
-			time.Sleep(time.Second)
-
-			gotAgent, err := dl.FindAgent(
-				ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+			gotAgent, err := dl.GetAgent(
+				ctx, bulker, agentID, dl.WithIndexName(index))
 			require.NoError(t, err)
 
 			assert.Equal(t, agentID, gotAgent.Id)
@@ -146,8 +141,8 @@ func TestRenderRemoveOutputPainlessScript(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRefresh()))
 
-	agent, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 	assert.Empty(t, agent.Outputs)
 }
@@ -157,8 +152,8 @@ func TestPolicyOutputESPrepareRealES(t *testing.T) {
 	index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
 
 	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-	agent, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	if err != nil {
 		require.NoError(t, err, "failed to find agent ID %q", agentID)
 	}
@@ -179,12 +174,8 @@ func TestPolicyOutputESPrepareRealES(t *testing.T) {
 		ctx, zerolog.Nop(), bulker, bulker, &agent, policyMap, false, nil)
 	require.NoError(t, err)
 
-	// need to wait a bit before querying the agent again
-	// TODO: find a better way to query the updated agent
-	time.Sleep(time.Second)
-
-	got, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	if err != nil {
 		require.NoError(t, err, "failed to find agent ID %q", agentID)
 	}
@@ -210,7 +201,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
 
 		agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-		agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 
 		output := Output{
@@ -225,24 +216,18 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		resolvedAPIKey, _ := policyMap[outputName]["api_key"].(string)
 		assert.NotEmpty(t, resolvedAPIKey, "resolved api_key must be written to outputMap")
 
-		ftesting.Retry(t, ctx, func(ctx context.Context) error {
-			got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-			if err != nil {
-				return err
-			}
+		got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
+		require.NoError(t, err)
 
-			gotOutput, ok := got.Outputs[outputName]
-			require.True(t, ok, "output %q not found on agent document", outputName)
+		gotOutput, ok := got.Outputs[outputName]
+		require.True(t, ok, "output %q not found on agent document", outputName)
 
-			assert.Equal(t, OutputTypeOTLP, gotOutput.Type)
-			assert.Equal(t, output.Role.Sha2, gotOutput.PermissionsHash)
-			assert.NotEmpty(t, gotOutput.APIKeyID)
+		assert.Equal(t, OutputTypeOTLP, gotOutput.Type)
+		assert.Equal(t, output.Role.Sha2, gotOutput.PermissionsHash)
+		assert.NotEmpty(t, gotOutput.APIKeyID)
 
-			_, isRef := secret.ParseSecretReference(gotOutput.APIKey)
-			assert.True(t, isRef, "api_key on agent doc must be a secret reference, got %q", gotOutput.APIKey)
-
-			return nil
-		}, ftesting.RetrySleep(time.Second))
+		_, isRef := secret.ParseSecretReference(gotOutput.APIKey)
+		assert.True(t, isRef, "api_key on agent doc must be a secret reference, got %q", gotOutput.APIKey)
 	})
 
 	t.Run("output type change from elasticsearch to otlp updates persisted type", func(t *testing.T) {
@@ -252,7 +237,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		// Establish an elasticsearch output so the agent doc has Type:"elasticsearch",
 		// a real APIKeyID, and hash "hash-v1".
 		agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-		agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 
 		esOut := Output{
@@ -264,20 +249,13 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 			map[string]map[string]any{outputName: {}}, false, nil))
 
 		// Reload to capture the persisted elasticsearch key ID before the transition.
-		var esKeyID string
-		ftesting.Retry(t, ctx, func(ctx context.Context) error {
-			got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-			if err != nil {
-				return err
-			}
-			out, ok := got.Outputs[outputName]
-			if !ok || out.APIKeyID == "" {
-				return fmt.Errorf("elasticsearch output not yet persisted")
-			}
-			esKeyID = out.APIKeyID
-			agent = got
-			return nil
-		}, ftesting.RetrySleep(time.Second))
+		got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
+		require.NoError(t, err)
+		out, ok := got.Outputs[outputName]
+		require.True(t, ok, "elasticsearch output not yet persisted")
+		require.NotEmpty(t, out.APIKeyID, "elasticsearch output not yet persisted")
+		esKeyID := out.APIKeyID
+		agent = got
 
 		// Wait for the security index to refresh so the key is visible before the transition.
 		ftesting.VerifyAPIKeyInvalidated(t, ctx, ftesting.LocalESURL(), esKeyID, false)
@@ -293,24 +271,9 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		require.NoError(t, otlpOut.prepareOTLP(ctx, zerolog.Nop(), bulker, &agent,
 			map[string]map[string]any{outputName: {}}, nil))
 
-		ftesting.Retry(t, ctx, func(ctx context.Context) error {
-			got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-			if err != nil {
-				return err
-			}
-			out, ok := got.Outputs[outputName]
-			if !ok {
-				return fmt.Errorf("output %q not found", outputName)
-			}
-			if out.Type != OutputTypeOTLP {
-				return fmt.Errorf("type not yet updated: got %q, want %q", out.Type, OutputTypeOTLP)
-			}
-			return nil
-		}, ftesting.RetrySleep(time.Second))
-
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		got, err = dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
-		out := got.Outputs[outputName]
+		out = got.Outputs[outputName]
 		require.NotNil(t, out)
 
 		assert.Equal(t, OutputTypeOTLP, out.Type)
@@ -328,7 +291,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
 
 		agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-		agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 
 		output := Output{
@@ -342,7 +305,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 
 		assert.Empty(t, policyMap[outputName]["api_key"], "external OTLP must not inject an api_key")
 
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 		assert.Empty(t, got.Outputs, "agent doc must not be updated for external OTLP")
 	})
@@ -352,7 +315,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
 
 		agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-		agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 
 		// First: establish a managed OTLP output with a real API key and secret.
@@ -387,7 +350,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		assert.Equal(t, oldSecretID, out.ToRetireAPIKeyIds[0].SecretID)
 
 		// Agent doc: entry persists with the retirement record and cleared active fields.
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 		require.Contains(t, got.Outputs, outputName, "agent doc must still carry the entry")
 		docOut := got.Outputs[outputName]
@@ -430,8 +393,8 @@ func TestPolicyOutputESPrepareRemoteES(t *testing.T) {
 	index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
 
 	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-	agent, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	if err != nil {
 		require.NoError(t, err, "failed to find agent ID %q", agentID)
 	}
@@ -455,23 +418,18 @@ func TestPolicyOutputESPrepareRemoteES(t *testing.T) {
 		ctx, zerolog.Nop(), bulker, bulker, &agent, policyMap, false, nil)
 	require.NoError(t, err)
 
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(
-			ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			require.NoError(t, err, "failed to find agent ID %q", agentID)
-		}
+	got, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
+	require.NoError(t, err, "failed to find agent ID %q", agentID)
 
-		gotOutput, ok := got.Outputs[output.Name]
-		require.True(t, ok, "no '%s' output found on agent document", output.Name)
+	gotOutput, ok := got.Outputs[output.Name]
+	require.True(t, ok, "no '%s' output found on agent document", output.Name)
 
-		assert.Empty(t, gotOutput.ToRetireAPIKeyIds)
-		assert.Equal(t, gotOutput.Type, OutputTypeElasticsearch)
-		assert.Equal(t, gotOutput.PermissionsHash, output.Role.Sha2)
-		assert.NotEmpty(t, gotOutput.APIKey)
-		assert.NotEmpty(t, gotOutput.APIKeyID)
-		return nil
-	}, ftesting.RetrySleep(1*time.Second))
+	assert.Empty(t, gotOutput.ToRetireAPIKeyIds)
+	assert.Equal(t, gotOutput.Type, OutputTypeElasticsearch)
+	assert.Equal(t, gotOutput.PermissionsHash, output.Role.Sha2)
+	assert.NotEmpty(t, gotOutput.APIKey)
+	assert.NotEmpty(t, gotOutput.APIKeyID)
 }
 
 func TestPolicyOutputESPrepareESRetireRemoteAPIKeys(t *testing.T) {
@@ -485,8 +443,8 @@ func TestPolicyOutputESPrepareESRetireRemoteAPIKeys(t *testing.T) {
 			APIKeyID: "apiKey1",
 		},
 	})
-	agent, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	if err != nil {
 		require.NoError(t, err, "failed to find agent ID %q", agentID)
 	}
@@ -511,30 +469,14 @@ func TestPolicyOutputESPrepareESRetireRemoteAPIKeys(t *testing.T) {
 	// surviving output's retireRemovedOutputs call does not re-park a duplicate record.
 	assert.NotContains(t, agent.Outputs, "remote output", "stale entry must be removed from in-memory agent.Outputs")
 
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(
-			ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			return err
-		}
-		gotOutput, ok := got.Outputs[output.Name]
-		if !ok {
-			return fmt.Errorf("output %q not yet on agent doc", output.Name)
-		}
-		if len(gotOutput.ToRetireAPIKeyIds) == 0 {
-			return fmt.Errorf("ToRetireAPIKeyIds not yet populated on %q", output.Name)
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(
-		ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(
+		ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	gotOutput, ok := got.Outputs[output.Name]
 	require.True(t, ok, "no '%s' output found on agent document", output.Name)
 
-	assert.Equal(t, len(gotOutput.ToRetireAPIKeyIds), 1)
+	require.Len(t, gotOutput.ToRetireAPIKeyIds, 1)
 	assert.Equal(t, gotOutput.ToRetireAPIKeyIds[0].ID, "apiKey1")
 	assert.Equal(t, gotOutput.ToRetireAPIKeyIds[0].Output, "remote output")
 	assert.Equal(t, gotOutput.Type, OutputTypeElasticsearch)
@@ -561,7 +503,7 @@ func TestPolicyOutputOTLPPrepareRetireRemovedOutput(t *testing.T) {
 
 	// Phase 1: mint a real OTLP key and secret for "old otlp" by running prepareOTLP.
 	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{})
-	agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	setupOutput := Output{Type: OutputTypeOTLP, Name: oldOutputName, Role: &RoleT{Sha2: "hash-v1", Raw: mOTLPRole}}
@@ -587,26 +529,7 @@ func TestPolicyOutputOTLPPrepareRetireRemovedOutput(t *testing.T) {
 	// Stale entry must be removed from the in-memory map immediately.
 	assert.NotContains(t, agent.Outputs, oldOutputName, "stale entry must be removed from in-memory agent.Outputs")
 
-	// Wait for both painless updates (retire record + remove stale entry) to be visible.
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			return err
-		}
-		sv, ok := got.Outputs[survivingOutput]
-		if !ok {
-			return fmt.Errorf("output %q not yet on agent doc", survivingOutput)
-		}
-		if len(sv.ToRetireAPIKeyIds) == 0 {
-			return fmt.Errorf("ToRetireAPIKeyIds not yet populated on %q", survivingOutput)
-		}
-		if _, stillPresent := got.Outputs[oldOutputName]; stillPresent {
-			return fmt.Errorf("stale output %q still on agent doc", oldOutputName)
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	// Surviving output must carry the retirement record for "old otlp".
@@ -637,7 +560,7 @@ func TestPolicyOutputRetireMultipleRemovedOutputs(t *testing.T) {
 		"removed-a": {APIKey: "key-a:val", APIKeyID: "key-a"},
 		"removed-b": {APIKey: "key-b:val", APIKeyID: "key-b"},
 	})
-	agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	survivor := Output{
@@ -654,22 +577,7 @@ func TestPolicyOutputRetireMultipleRemovedOutputs(t *testing.T) {
 	assert.NotContains(t, agent.Outputs, "removed-b", "removed-b must be removed from in-memory agent.Outputs")
 
 	// Both retirement records must appear on the survivor in the persisted doc.
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			return err
-		}
-		sv, ok := got.Outputs["survivor"]
-		if !ok {
-			return fmt.Errorf("survivor output not yet on agent doc")
-		}
-		if len(sv.ToRetireAPIKeyIds) < 2 {
-			return fmt.Errorf("expected 2 retirement records, got %d", len(sv.ToRetireAPIKeyIds))
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	sv, ok := got.Outputs["survivor"]
@@ -695,7 +603,7 @@ func TestPolicyOutputRetireNoDuplicateAcrossSurvivors(t *testing.T) {
 	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{
 		"removed": {APIKey: "key-r:val", APIKeyID: "key-r"},
 	})
-	agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	// Two surviving outputs: one ES, one OTLP. Both call retireRemovedOutputs.
@@ -710,19 +618,7 @@ func TestPolicyOutputRetireNoDuplicateAcrossSurvivors(t *testing.T) {
 	otlpOut := Output{Type: OutputTypeOTLP, Name: "otlp-out", Role: &RoleT{Sha2: "hash-v1", Raw: mOTLPRole}}
 	require.NoError(t, otlpOut.prepareOTLP(ctx, zerolog.Nop(), bulker, &agent, outputMap, nil))
 
-	// Wait for all updates to be visible.
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			return err
-		}
-		if _, stillPresent := got.Outputs["removed"]; stillPresent {
-			return fmt.Errorf("stale output still present on agent doc")
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	// Count total retirement records across all surviving outputs. Must be exactly 1.
@@ -747,7 +643,7 @@ func TestPolicyOutputRetireOntoNonManagedSurvivor(t *testing.T) {
 	agentID := createAgent(ctx, t, index, bulker, map[string]*model.PolicyOutput{
 		"old-es": {APIKey: "key-old:val", APIKeyID: "key-old-id", Type: OutputTypeElasticsearch},
 	})
-	agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	// External OTLP is the sole surviving output (no Role — no output_permissions).
@@ -758,25 +654,7 @@ func TestPolicyOutputRetireOntoNonManagedSurvivor(t *testing.T) {
 
 	assert.NotContains(t, agent.Outputs, "old-es", "stale entry must be removed from in-memory agent.Outputs")
 
-	ftesting.Retry(t, ctx, func(ctx context.Context) error {
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
-		if err != nil {
-			return err
-		}
-		sv, ok := got.Outputs["ext-otlp"]
-		if !ok {
-			return fmt.Errorf("ext-otlp entry not yet on agent doc")
-		}
-		if len(sv.ToRetireAPIKeyIds) == 0 {
-			return fmt.Errorf("ToRetireAPIKeyIds not yet populated on ext-otlp")
-		}
-		if _, stillPresent := got.Outputs["old-es"]; stillPresent {
-			return fmt.Errorf("old-es entry still present on agent doc")
-		}
-		return nil
-	}, ftesting.RetrySleep(time.Second))
-
-	got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+	got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 	require.NoError(t, err)
 
 	sv, ok := got.Outputs["ext-otlp"]
