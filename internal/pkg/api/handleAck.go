@@ -1087,7 +1087,11 @@ func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *m
 	if output[policy.FieldOutputType] != policy.OutputTypeRemoteElasticsearch {
 		return nil
 	}
-	secretValues, err := secret.GetSecretValues(ctx, outputPolicy.Data.SecretReferences, bulker)
+	ids := secret.OutputSecretIDs(output)
+	if len(ids) == 0 {
+		return nil
+	}
+	secretValues, err := bulker.ReadSecrets(ctx, ids)
 	if err != nil {
 		return err
 	}

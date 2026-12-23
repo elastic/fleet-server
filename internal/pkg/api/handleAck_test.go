@@ -1088,6 +1088,53 @@ func TestInvalidateAPIKeysResolveOutputSecrets(t *testing.T) {
 	remoteBulker.AssertExpectations(t)
 }
 
+// readSecretsBulk records the requested secret IDs and fails if an input secret is read.
+type readSecretsBulk struct {
+	*ftesting.MockBulk
+	read [][]string
+}
+
+func (b *readSecretsBulk) ReadSecrets(ctx context.Context, ids []string) (map[string]string, error) {
+	b.read = append(b.read, ids)
+	if slices.Contains(ids, "input-secret") {
+		return nil, errors.New("internal server error")
+	}
+	return b.MockBulk.ReadSecrets(ctx, ids)
+}
+
+// Only the secrets referenced by the remote output are read, so a failing input secret does not
+// block reaching the remote cluster.
+func TestInvalidateAPIKeysResolvesOnlyOutputSecrets(t *testing.T) {
+	toRetire := []model.ToRetireAPIKeyIdsItems{{
+		ID:     "toRetire1",
+		Output: "remote1",
+	}}
+
+	remoteBulker := ftesting.NewMockBulk()
+	remoteBulker.On("APIKeyInvalidate", mock.Anything, []string{"toRetire1"}).Return([]string{"toRetire1"}, nil).Once()
+
+	bulker := &readSecretsBulk{MockBulk: ftesting.NewMockBulk()}
+	bulker.On("GetBulker", "remote1").Return(nil)
+	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+		Hits: []es.HitT{{
+			Source: []byte(`{"data":{
+				"outputs":{"remote1":{"type":"remote_elasticsearch","hosts":["https://remote:9200"],"secrets":{"service_token":{"id":"token-secret"}}}},
+				"inputs":[{"type":"input1","password":"$co.elastic.secret{input-secret}"}],
+				"secret_references":[{"id":"token-secret"},{"id":"input-secret"}]
+			}}`),
+		}}}, nil).Once()
+	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote1", mock.MatchedBy(func(outputs map[string]map[string]any) bool {
+		return outputs["remote1"]["service_token"] == "token-secret_value"
+	})).Return(remoteBulker, false, nil).Once()
+
+	invalidated := invalidateAPIKeys(context.Background(), testlog.SetLogger(t), bulker, toRetire, "")
+
+	assert.Equal(t, []string{"toRetire1"}, invalidated)
+	assert.Equal(t, [][]string{{"token-secret"}}, bulker.read)
+	bulker.AssertExpectations(t)
+	remoteBulker.AssertExpectations(t)
+}
+
 // TODO: Will be done by https://github.com/elastic/fleet-server/issues/8410
 // TestInvalidateAPIKeysRemoteOutputChangedToLogstash covers a scenario where a remote ES output is changed to logstash output
 // and the bulker does not contain the remote client to it so we need to build it from the last remote ES config.
