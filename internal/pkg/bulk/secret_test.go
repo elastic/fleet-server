@@ -63,3 +63,17 @@ func TestExtendedAPIRead_Success(t *testing.T) {
 	require.NotNil(t, resp)
 	assert.Equal(t, "my-secret-value", resp.Value)
 }
+
+func TestExtendedAPIDelete_NotFound_ReturnsSentinel(t *testing.T) {
+	api := newExtendedAPIWithStatus(t, http.StatusNotFound, `{"error":{"reason":"No secret with id [abc]"}}`)
+	err := api.Delete(t.Context(), "abc")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrSecretNotFound), "expected ErrSecretNotFound, got: %v", err)
+}
+
+func TestExtendedAPIDelete_ServerError_ReturnsGenericError(t *testing.T) {
+	api := newExtendedAPIWithStatus(t, http.StatusInternalServerError, `{"error":"internal"}`)
+	err := api.Delete(t.Context(), "abc")
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrSecretNotFound))
+}

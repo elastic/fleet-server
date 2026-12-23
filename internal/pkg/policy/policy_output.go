@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -119,10 +118,14 @@ func (p *Output) Prepare(ctx context.Context, zlog zerolog.Logger, bulker bulk.B
 		}
 	case OutputTypeLogstash:
 		zlog.Debug().Msg("preparing logstash output")
-		zlog.Info().Msg("no actions required for logstash output preparation")
+		if err := p.prepareWithoutAPIKey(ctx, zlog, bulker, agent, outputMap); err != nil {
+			return fmt.Errorf("failed to prepare logstash output %q: %w", p.Name, err)
+		}
 	case OutputTypeKafka:
 		zlog.Debug().Msg("preparing kafka output")
-		zlog.Info().Msg("no actions required for kafka output preparation")
+		if err := p.prepareWithoutAPIKey(ctx, zlog, bulker, agent, outputMap); err != nil {
+			return fmt.Errorf("failed to prepare kafka output %q: %w", p.Name, err)
+		}
 	case OutputTypeOTLP:
 		zlog.Debug().Msg("preparing OTLP output")
 		if err := p.prepareOTLP(ctx, zlog, bulker, agent, outputMap, cfg.secretCandidateCollector); err != nil {
@@ -294,6 +297,51 @@ func (p *Output) prepareElasticsearch(
 	return nil
 }
 
+// prepareWithoutAPIKey prepares an output that has no per-agent API key, such as a
+// logstash, kafka or external OTLP output. API keys of previous outputs are parked on the agent doc
+// so they can be retired when the output is removed.
+func (p *Output) prepareWithoutAPIKey(
+	ctx context.Context,
+	zlog zerolog.Logger,
+	bulker bulk.Bulk,
+	agent *model.Agent,
+	outputMap map[string]map[string]any) error {
+	// Ensure an in-memory entry exists so retireRemovedOutputs can park records for
+	// any concurrently removed outputs onto this surviving output's agent doc entry.
+	if agent.Outputs == nil {
+		agent.Outputs = map[string]*model.PolicyOutput{}
+	}
+	if _, ok := agent.Outputs[p.Name]; !ok {
+		agent.Outputs[p.Name] = &model.PolicyOutput{}
+	}
+	if err := p.retireRemovedOutputs(ctx, zlog, bulker, agent, outputMap); err != nil {
+		return err
+	}
+
+	prev := agent.Outputs[p.Name]
+	if prev.APIKeyID == "" && prev.APIKey == "" {
+		return nil
+	}
+	// The output had an API key before, e.g. mOTLP → external OTLP or elasticsearch → logstash:
+	// park a retirement record on this entry and clear the active key fields. The entry
+	// persists so the ack/checkin gate can retire the key — the same deferred pattern used
+	// by retireRemovedOutputs for surviving outputs.
+	retiring := p.newRetirementRecord(p.Name, prev)
+	body, err := renderRetireActiveKeyPainlessScript(p.Name, retiring)
+	if err != nil {
+		return fmt.Errorf("could not render update script to retire previous output API key: %w", err)
+	}
+	if err = bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
+		zlog.Error().Err(err).Msg("fail to park retirement record for previous output API key")
+		return fmt.Errorf("fail update agent record: %w", err)
+	}
+	prev.ToRetireAPIKeyIds = append(prev.ToRetireAPIKeyIds, retiring)
+	prev.APIKeyID = ""
+	prev.APIKey = ""
+	prev.PermissionsHash = ""
+	return nil
+}
+
 func (p *Output) prepareOTLP(
 	ctx context.Context,
 	zlog zerolog.Logger,
@@ -305,46 +353,7 @@ func (p *Output) prepareOTLP(
 	// Only mOTLP outputs carry an output_permissions block and need API key management.
 	if p.Role == nil {
 		zlog.Debug().Msg("no output permissions for OTLP output; skipping API key management")
-
-		// Ensure an in-memory entry exists so retireRemovedOutputs can park records for
-		// any concurrently removed outputs onto this surviving output's agent doc entry.
-		if agent.Outputs == nil {
-			agent.Outputs = map[string]*model.PolicyOutput{}
-		}
-		if _, ok := agent.Outputs[p.Name]; !ok {
-			agent.Outputs[p.Name] = &model.PolicyOutput{}
-		}
-		if err := p.retireRemovedOutputs(ctx, zlog, bulker, agent, outputMap); err != nil {
-			return err
-		}
-
-		prev := agent.Outputs[p.Name]
-		if prev.APIKeyID == "" && prev.APIKey == "" {
-			return nil
-		}
-		// mOTLP → external transition: park a retirement record on this entry and clear the
-		// active key fields. The entry persists so the ack/checkin gate can retire the key —
-		// the same deferred pattern used by retireRemovedOutputs for surviving outputs.
-		retiring := p.newRetirementRecord(p.Name, prev)
-		fields := map[string]any{
-			dl.FieldPolicyOutputToRetireAPIKeyIDs: retiring,
-			dl.FieldPolicyOutputAPIKeyID:          "",
-			dl.FieldPolicyOutputAPIKey:            "",
-			dl.FieldPolicyOutputPermissionsHash:   "",
-		}
-		body, err := renderUpdatePainlessScript(p.Name, fields)
-		if err != nil {
-			return fmt.Errorf("could not render update script for mOTLP→external transition: %w", err)
-		}
-		if err = bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
-			zlog.Error().Err(err).Msg("fail to park retirement record for mOTLP→external transition")
-			return fmt.Errorf("fail update agent record: %w", err)
-		}
-		prev.ToRetireAPIKeyIds = append(prev.ToRetireAPIKeyIds, retiring)
-		prev.APIKeyID = ""
-		prev.APIKey = ""
-		prev.PermissionsHash = ""
-		return nil
+		return p.prepareWithoutAPIKey(ctx, zlog, bulker, agent, outputMap)
 	}
 
 	if _, ok := outputMap[p.Name]; !ok {
@@ -575,8 +584,76 @@ ctx._source['outputs'][params.output_name].%s=params.%s;`, field, field)
 	return painlessScriptBody(source.String(), params)
 }
 
-func renderRemoveOutputPainlessScript(outputName string) ([]byte, error) {
-	return painlessScriptBody("ctx._source['outputs'].remove(params.output_name)", map[string]any{"output_name": outputName})
+// retireRemovedOutputScript moves the removed output's retirement records onto the surviving
+// output and removes the removed output's entry. Records are read from the stored document, so
+// records removed earlier in the same check-in are not copied back. If the entry is already
+// gone the update is a noop. If the stored api_key_id no longer matches the in memory active key,
+// the script fails so the policy is not delivered. Will be retried on the next check-in.
+const retireRemovedOutputScript = `
+def outputs = ctx._source['outputs'];
+if (outputs == null) { ctx.op = 'noop'; return; }
+def removed = outputs.get(params.removed_output_name);
+if (removed == null) { ctx.op = 'noop'; return; }
+def storedKeyID = removed.get('` + dl.FieldPolicyOutputAPIKeyID + `');
+boolean hasStoredKey = storedKeyID != null && storedKeyID != '';
+if (hasStoredKey && (params.active == null || storedKeyID != params.active.get('id'))) { throw new IllegalStateException('` + staleOutputMsg + `'); }
+if (outputs.get(params.output_name) == null) { outputs.put(params.output_name, new HashMap()); }
+def survivor = outputs.get(params.output_name);
+if (survivor.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { survivor.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
+def records = survivor.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `');
+def ids = new HashSet();
+for (def r : records) { ids.add(r.get('id')); }
+def pending = removed.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `');
+if (pending != null) {
+  for (def r : pending) {
+    if (!ids.contains(r.get('id'))) { records.add(r); ids.add(r.get('id')); }
+  }
+}
+if (hasStoredKey && !ids.contains(storedKeyID)) { records.add(params.active); }
+outputs.remove(params.removed_output_name);
+`
+
+// renderRetireRemovedOutputPainlessScript renders a single update that retires removedOutputName
+// onto survivingOutputName, see [retireRemovedOutputScript]. active is the record for the removed
+// output's active API key, or nil if it has none.
+func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputName string, active *model.ToRetireAPIKeyIdsItems) ([]byte, error) {
+	return painlessScriptBody(retireRemovedOutputScript, map[string]any{
+		"output_name":         survivingOutputName,
+		"removed_output_name": removedOutputName,
+		"active":              active,
+	})
+}
+
+const staleOutputMsg = "output API key changed since the agent was read"
+
+// retireActiveKeyScript parks params.record on the output and clears its active key fields. If
+// the entry is already gone the update is a noop. If the stored api_key_id no longer matches the
+// retired key, another request replaced the key after the agent was read: the script fails so the
+// newer key is not cleared without being parked, and the next check-in prepares the policy again.
+const retireActiveKeyScript = `
+def outputs = ctx._source['outputs'];
+if (outputs == null) { ctx.op = 'noop'; return; }
+def output = outputs.get(params.output_name);
+if (output == null) { ctx.op = 'noop'; return; }
+def storedKeyID = output.get('` + dl.FieldPolicyOutputAPIKeyID + `');
+if ((storedKeyID == null ? '' : storedKeyID) != params.record.get('id')) { throw new IllegalStateException('` + staleOutputMsg + `'); }
+if (output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { output.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
+def records = output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `');
+boolean parked = false;
+for (def r : records) { if (r.get('id') == params.record.get('id')) { parked = true; } }
+if (!parked) { records.add(params.record); }
+output.put('` + dl.FieldPolicyOutputAPIKeyID + `', '');
+output.put('` + dl.FieldPolicyOutputAPIKey + `', '');
+output.put('` + dl.FieldPolicyOutputPermissionsHash + `', '');
+`
+
+// renderRetireActiveKeyPainlessScript renders a single update that parks record, the retirement
+// record of outputName's active API key, and clears the active key fields, see [retireActiveKeyScript].
+func renderRetireActiveKeyPainlessScript(outputName string, record model.ToRetireAPIKeyIdsItems) ([]byte, error) {
+	return painlessScriptBody(retireActiveKeyScript, map[string]any{
+		"output_name": outputName,
+		"record":      record,
+	})
 }
 
 func painlessScriptBody(source string, params map[string]any) ([]byte, error) {
@@ -602,25 +679,6 @@ func (p *Output) newRetirementRecord(outputName string, retired *model.PolicyOut
 		record.SecretID = secretID
 	}
 	return record
-}
-
-// parkRetirementRecord appends a single retirement record to the named output's
-// to_retire_api_key_ids list on the agent document. The painless script uses a
-// contains() check, so re-parking an identical record after a partial failure is
-// safe.
-func parkRetirementRecord(ctx context.Context, zlog zerolog.Logger, bulker bulk.Bulk, agentID, outputName string, record model.ToRetireAPIKeyIdsItems) error {
-	fields := map[string]any{
-		dl.FieldPolicyOutputToRetireAPIKeyIDs: record,
-	}
-	body, err := renderUpdatePainlessScript(outputName, fields)
-	if err != nil {
-		return fmt.Errorf("could not update painless script: %w", err)
-	}
-	if err = bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
-		zlog.Error().Err(err).Msg("fail update agent record")
-		return fmt.Errorf("fail update agent record: %w", err)
-	}
-	return nil
 }
 
 func generateOutputAPIKey(
@@ -659,10 +717,6 @@ func agentDocOutputType(t string) string {
 // every surviving output's Prepare call would find the same stale entry and park a duplicate
 // retirement record. Individual integrations can each specify a different output_id, so a single
 // policy revision can remove more than one output — the full loop handles all of them.
-//
-// Park before remove: if the remove Update fails the record is already committed, so the key
-// is still invalidated at ack and the stale entry is reprocessed next check-in. The reverse
-// order would destroy the only record of the key on failure.
 func (p *Output) retireRemovedOutputs(
 	ctx context.Context,
 	zlog zerolog.Logger,
@@ -678,34 +732,16 @@ func (p *Output) retireRemovedOutputs(
 
 		zlog.Info().Str(ecs.APIKeyID, agentOutput.APIKeyID).Str(ecs.PolicyOutputName, agentOutputName).Msg("Output removed, will retire API key")
 
-		// Transfer any pending retirement records from the removed entry to the survivor
-		// before deleting the entry. Without this, records parked by a prior key rotation
-		// or mOTLP→external transition would be lost.
-		for _, pending := range agentOutput.ToRetireAPIKeyIds {
-			if err := parkRetirementRecord(ctx, zlog, bulker, agent.Id, survivingOutputName, pending); err != nil {
-				return err
-			}
+		var active *model.ToRetireAPIKeyIdsItems
+		if agentOutput.APIKeyID != "" {
+			record := p.newRetirementRecord(agentOutputName, agentOutput)
+			active = &record
 		}
-
-		// Park the active key on the survivor. Skip when APIKeyID is empty to avoid writing
-		// a junk record with an empty ID that invalidateAPIKeys would silently discard.
-		// Also skip if a record for this key ID is already on the survivor exists and prior painless script failed.
-		survivor := agent.Outputs[survivingOutputName]
-		alreadyParked := survivor != nil && slices.ContainsFunc(survivor.ToRetireAPIKeyIds, func(r model.ToRetireAPIKeyIdsItems) bool {
-			return r.ID == agentOutput.APIKeyID
-		})
-		if agentOutput.APIKeyID != "" && !alreadyParked {
-			retiring := p.newRetirementRecord(agentOutputName, agentOutput)
-			if err := parkRetirementRecord(ctx, zlog, bulker, agent.Id, survivingOutputName, retiring); err != nil {
-				return err
-			}
-		}
-
-		body, err := renderRemoveOutputPainlessScript(agentOutputName)
+		body, err := renderRetireRemovedOutputPainlessScript(survivingOutputName, agentOutputName, active)
 		if err != nil {
 			return fmt.Errorf("could not create request body to update agent: %w", err)
 		}
-		if err = bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+		if err = bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 			zlog.Error().Err(err).Msg("fail update agent record")
 			return fmt.Errorf("fail update agent record: %w", err)
 		}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -361,7 +362,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 
 	// Process policy acks
 	if len(policyAcks) > 0 {
-		if err := ack.handlePolicyChange(ctx, zlog, agent, policyAcks...); err != nil {
+		if err := ack.handleAckForPolicyChange(ctx, zlog, agent, policyAcks...); err != nil {
 			for _, idx := range policyIdxs {
 				setError(idx, err)
 			}
@@ -450,7 +451,7 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 	return nil
 }
 
-func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, actionIds ...string) error {
+func (ack *AckT) handleAckForPolicyChange(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, actionIds ...string) error {
 	span, ctx := apm.StartSpan(ctx, "ackPolicyChanges", "process")
 	defer span.End()
 	// If more than one, pick the winner;
@@ -575,10 +576,59 @@ func updateAPIKey(ctx context.Context,
 
 	// remove API keys that are no longer being used by the agent
 	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
-	invalidateAPIKeys(ctx, zlog, bulk, due, apiKeyID)
-	deleteRetiredSecrets(ctx, zlog, bulk, due)
+	invalidatedIDs := invalidateAPIKeys(ctx, zlog, bulk, due, apiKeyID)
+	deletedSecretIDs := deleteRetiredSecrets(ctx, zlog, bulk, due)
+	removeRetiredAPIKeyRecords(ctx, zlog, bulk, agentID, outputName, due, invalidatedIDs, deletedSecretIDs)
 
 	return nil
+}
+
+// removeRetiredAPIKeyRecords removes the retired records from [toRetireAPIKeyIDs]
+func removeRetiredAPIKeyRecords(ctx context.Context,
+	zlog zerolog.Logger,
+	bulker bulk.Bulk,
+	agentID, outputName string,
+	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems,
+	invalidatedIDs, deletedSecretIDs []string) {
+
+	ids := make([]string, 0, len(toRetireAPIKeyIDs))
+	for _, k := range toRetireAPIKeyIDs {
+		if !slices.Contains(invalidatedIDs, k.ID) {
+			continue
+		}
+		if k.SecretID != "" && !slices.Contains(deletedSecretIDs, k.SecretID) {
+			continue
+		}
+		ids = append(ids, k.ID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"script": map[string]any{
+			"lang": "painless",
+			"source": `def output = ctx._source.outputs?.get(params.output_name);
+if (output != null && output.` + dl.FieldPolicyOutputToRetireAPIKeyIDs + ` != null) {
+  output.` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `.removeIf(r -> params.ids.contains(r.id));
+} else {
+  ctx.op = 'noop';
+}`,
+			"params": map[string]any{
+				"output_name": outputName,
+				"ids":         ids,
+			},
+		},
+	})
+	if err != nil {
+		zlog.Warn().Err(err).Strs("ids", ids).Str(ecs.PolicyOutputName, outputName).Msg("Failed to render update to remove retired API key records")
+		return
+	}
+	if err := bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRetryOnConflict(3)); err != nil {
+		zlog.Warn().Err(err).Strs("ids", ids).Str(ecs.PolicyOutputName, outputName).Msg("Failed to remove retired API key records")
+		return
+	}
+	zlog.Debug().Strs("ids", ids).Str(ecs.PolicyOutputName, outputName).Msg("Removed retired API key records")
 }
 
 // dueRetirementRecords returns the records of [toRetireAPIKeyIDs] whose key may be retired now
@@ -951,7 +1001,10 @@ func makeUpdatePolicyBody(policyID string, newRev int64) []byte {
 //
 // This mirrors the fail-safe pattern in updateAPIKey, which starts with the primary bulker
 // and only upgrades to a remote one when available.
-func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, skip string) {
+//
+// It returns the IDs of the keys that were invalidated on the cluster they were created on.
+func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, skip string) []string {
+	invalidated := make([]string, 0, len(toRetireAPIKeyIDs))
 	ids := make([]string, 0, len(toRetireAPIKeyIDs))
 	remoteIds := make(map[string][]string)
 	for _, k := range toRetireAPIKeyIDs {
@@ -979,9 +1032,11 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 	}
 	if len(ids) > 0 {
 		zlog.Info().Strs("fleet.policy.apiKeyIDsToRetire", ids).Msg("Invalidate old API keys")
-		if err := bulk.APIKeyInvalidate(ctx, ids...); err != nil {
+		confirmed, err := bulk.APIKeyInvalidate(ctx, ids...)
+		if err != nil {
 			zlog.Warn().Err(err).Strs("ids", ids).Msg("Failed to invalidate API keys. API keys will be orphaned.")
 		}
+		invalidated = append(invalidated, confirmed...)
 	}
 	// using remote es bulker to invalidate api key
 	for outputName, outputIds := range remoteIds {
@@ -995,6 +1050,8 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			outputPolicy, err = dl.QueryOutputFromPolicy(ctx, bulk, outputName)
 			if err != nil || outputPolicy == nil {
 				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Output policy not found, falling back to primary cluster for key invalidation")
+			} else if err = resolveOutputSecrets(ctx, bulk, outputPolicy, outputName); err != nil {
+				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Failed to read output secrets, falling back to primary cluster for key invalidation")
 			} else {
 				outputBulk, _, err = bulk.CreateAndGetBulker(ctx, zlog, outputName, outputPolicy.Data.Outputs)
 				if err != nil {
@@ -1011,21 +1068,48 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			outputBulk = bulk
 			usedPrimaryFallback = true
 		}
-		if err := outputBulk.APIKeyInvalidate(ctx, outputIds...); err != nil {
+		confirmed, err := outputBulk.APIKeyInvalidate(ctx, outputIds...)
+		if err != nil {
 			zlog.Warn().Err(err).Strs("ids", outputIds).Str(ecs.PolicyOutputName, outputName).
 				Bool("fallback_to_primary", usedPrimaryFallback).
 				Msg("Failed to invalidate output API keys. API keys will be orphaned.")
 		}
+		invalidated = append(invalidated, confirmed...)
 	}
+	return invalidated
 }
 
-func deleteRetiredSecrets(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems) {
+// resolveOutputSecrets replaces the secret references in the named output of the policy, such as a
+// remote Elasticsearch service_token, with their values. Outputs that are not remote Elasticsearch
+// are left untouched.
+func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *model.Policy, outputName string) error {
+	output := outputPolicy.Data.Outputs[outputName]
+	if output[policy.FieldOutputType] != policy.OutputTypeRemoteElasticsearch {
+		return nil
+	}
+	ids := secret.OutputSecretIDs(output)
+	if len(ids) == 0 {
+		return nil
+	}
+	secretValues, err := bulker.ReadSecrets(ctx, ids)
+	if err != nil {
+		return err
+	}
+	_, err = secret.ProcessOutputSecret(output, secretValues)
+	return err
+}
+
+func deleteRetiredSecrets(ctx context.Context, zlog zerolog.Logger, bulker bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems) []string {
+	deleted := make([]string, 0, len(toRetireAPIKeyIDs))
 	for _, k := range toRetireAPIKeyIDs {
 		if k.SecretID == "" {
 			continue
 		}
-		if err := bulk.DeleteSecret(ctx, k.SecretID); err != nil {
+		if err := bulker.DeleteSecret(ctx, k.SecretID); err != nil && !errors.Is(err, bulk.ErrSecretNotFound) {
 			zlog.Warn().Err(err).Str("secret_id", k.SecretID).Msg("Failed to delete retired output API key secret")
+			continue
 		}
+		deleted = append(deleted, k.SecretID)
 	}
+	return deleted
 }

@@ -569,7 +569,7 @@ LOOP:
 		}
 	}
 
-	if err := bulker.APIKeyInvalidate(ctx, apikeyID); err != nil {
+	if _, err := bulker.APIKeyInvalidate(ctx, apikeyID); err != nil {
 		zlog.Error().Err(err).Msg("fail invalidate apiKey")
 		return err
 	}

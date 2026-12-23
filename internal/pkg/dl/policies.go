@@ -277,8 +277,8 @@ func QueryOutputFromPolicy(ctx context.Context, bulker bulk.Bulk, outputName str
 		}
 		return nil, err
 	}
-	var policy model.Policy
 	for _, hit := range res.Hits {
+		var policy model.Policy
 		err = hit.Unmarshal(&policy)
 		if err != nil {
 			return nil, err
@@ -296,7 +296,7 @@ func prepareQueryPolicies() *dsl.Tmpl {
 	root := dsl.NewRoot()
 	root.Size(100)
 	root.Sort().SortOrder("@timestamp", "desc")
-	root.Source().Includes("data.outputs")
+	root.Source().Includes("data.outputs", "data.secret_references")
 	tmpl.MustResolve(root)
 	return tmpl
 }

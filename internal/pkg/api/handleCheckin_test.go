@@ -2454,8 +2454,9 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	t.Run("reported revision reaching the parking revision retires the key", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
-		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return([]string{"key1"}, nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 
 		_, _, err := newCheckin(bulker, 3).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
 		require.NoError(t, err)
@@ -2466,8 +2467,9 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	t.Run("reported revision ahead of the monitor forces a resend and still retires the key", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
-		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(nil).Once()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return([]string{"key1"}, nil).Once()
 		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
 
 		revIDX, opts, err := newCheckin(bulker, 2).processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(), reqFor(3))
 		require.NoError(t, err)
@@ -2589,6 +2591,51 @@ func TestProcessPolicyRemoteESServiceTokenSecretPaths(t *testing.T) {
 	_, hasServiceToken := remotePolicy["service_token"]
 	assert.False(t, hasServiceToken, "service_token should be deleted by Prepare before delivery to agents")
 	assert.Equal(t, policy.OutputTypeElasticsearch, remotePolicy["type"])
+}
+
+// TestProcessPolicyStopsWhenOutputAPIKeyChanged ensures the policy is not delivered when the stored API key changed, e.g. because another request replaced the stored key after
+// the agent was read. The next check-in prepares the policy again from the stored agent doc.
+func TestProcessPolicyStopsWhenOutputAPIKeyChanged(t *testing.T) {
+	const policyPayload = `{
+		"id": "policy1",
+		"revision": 2,
+		"outputs": {"ls": {"type": "logstash", "hosts": ["logstash:5044"]}},
+		"inputs": []
+	}`
+
+	tests := []struct {
+		name    string
+		outputs map[string]*model.PolicyOutput
+	}{
+		{
+			name:    "output switched from elasticsearch to logstash",
+			outputs: map[string]*model.PolicyOutput{"ls": {APIKey: "key1:secret", APIKeyID: "key1", Type: policy.OutputTypeElasticsearch}},
+		},
+		{
+			name:    "elasticsearch output removed",
+			outputs: map[string]*model.PolicyOutput{"es": {APIKey: "key1:secret", APIKeyID: "key1", Type: policy.OutputTypeElasticsearch}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var d model.PolicyData
+			require.NoError(t, json.Unmarshal([]byte(policyPayload), &d))
+
+			bulker := ftesting.NewMockBulk()
+			pp, err := policy.NewParsedPolicy(t.Context(), bulker, model.Policy{PolicyID: "policy1", RevisionIdx: 2, Data: &d})
+			require.NoError(t, err)
+
+			bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).
+				Return(errors.New("output API key changed since the agent was read")).Once()
+
+			agent := &model.Agent{Id: "agent1", Outputs: tc.outputs}
+			action, _, err := processPolicy(t.Context(), testlog.SetLogger(t), bulker, agent, pp, true, nil)
+			require.Error(t, err)
+			assert.Nil(t, action, "the policy must not be delivered")
+			bulker.AssertExpectations(t)
+		})
+	}
 }
 
 // TestProcessPolicyPrunesAgentPinnedInputsSecretPaths ensures inputs pinned to other

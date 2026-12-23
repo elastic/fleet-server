@@ -357,6 +357,35 @@ func ProcessOutputSecret(output smap.Map, secretValues map[string]string) ([]str
 	return keys, nil
 }
 
+// OutputSecretIDs returns the IDs of the secrets referenced by output in either the inline or the
+// path format, so only those secrets need to be read to resolve it.
+func OutputSecretIDs(output smap.Map) []string {
+	pathSecrets := getSecretIDAndPath(output.GetMap(FieldSecrets))
+	ids := make([]string, 0, len(pathSecrets))
+	for _, s := range pathSecrets {
+		ids = append(ids, s.ID)
+	}
+	return appendInlineSecretIDs(ids, map[string]any(output))
+}
+
+func appendInlineSecretIDs(ids []string, v any) []string {
+	switch value := v.(type) {
+	case string:
+		for _, m := range secretRegex.FindAllStringSubmatch(value, -1) {
+			ids = append(ids, m[1])
+		}
+	case map[string]any:
+		for _, nested := range value {
+			ids = appendInlineSecretIDs(ids, nested)
+		}
+	case []any:
+		for _, nested := range value {
+			ids = appendInlineSecretIDs(ids, nested)
+		}
+	}
+	return ids
+}
+
 // processMapWithPathSecrets reads secrets from the output and mutates the output with the secret values using
 // the new format for specifying secrets: secrets.<path-to-field>.<field>.id:<secret ref>
 func processMapWithPathSecrets(m smap.Map, secretValues map[string]string) []string {

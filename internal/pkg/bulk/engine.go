@@ -74,7 +74,7 @@ type Bulk interface {
 	APIKeyCreate(ctx context.Context, name, ttl string, roles []byte, meta any) (*APIKey, error)
 	APIKeyRead(ctx context.Context, id string, withOwner bool) (*APIKeyMetadata, error)
 	APIKeyAuth(ctx context.Context, key APIKey) (*SecurityInfo, error)
-	APIKeyInvalidate(ctx context.Context, ids ...string) error
+	APIKeyInvalidate(ctx context.Context, ids ...string) ([]string, error)
 	APIKeyUpdate(ctx context.Context, id, outputPolicyHash string, roles []byte) error
 
 	// Accessor used to talk to elastic search direcly bypassing bulk engine
