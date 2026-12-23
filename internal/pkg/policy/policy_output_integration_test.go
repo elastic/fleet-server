@@ -146,6 +146,7 @@ func TestRenderRetireRemovedOutputPainlessScript(t *testing.T) {
 		name        string
 		outputs     map[string]*model.PolicyOutput
 		active      *model.ToRetireAPIKeyIdsItems
+		wantErr     bool
 		wantOutputs map[string]*model.PolicyOutput
 	}{
 		{
@@ -187,14 +188,15 @@ func TestRenderRetireRemovedOutputPainlessScript(t *testing.T) {
 			},
 		},
 		{
-			name: "stored key differs from expected active key leaves document unchanged",
+			name: "stored key differs from expected active key - so it fails and leaves document unchanged",
 			outputs: map[string]*model.PolicyOutput{
 				removedName: {
 					APIKeyID:          "unexpected-key-id",
 					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{pendingRecord},
 				},
 			},
-			active: &activeRecord,
+			active:  &activeRecord,
+			wantErr: true,
 			wantOutputs: map[string]*model.PolicyOutput{
 				removedName: {
 					APIKeyID:          "unexpected-key-id",
@@ -222,10 +224,92 @@ func TestRenderRetireRemovedOutputPainlessScript(t *testing.T) {
 
 			body, err := renderRetireRemovedOutputPainlessScript(survivingName, removedName, tc.active)
 			require.NoError(t, err)
-			require.NoError(t, bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRefresh()))
+			err = bulker.Update(ctx, dl.FleetAgents, agentID, body, bulk.WithRefresh())
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 
 			agent, err := dl.FindAgent(
 				ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantOutputs, agent.Outputs)
+		})
+	}
+}
+
+func TestRenderRetireActiveKeyPainlessScript(t *testing.T) {
+	const outputName = `x"); ctx._source.pwned=("true`
+	record := model.ToRetireAPIKeyIdsItems{ID: "active-key-id", RetiredAt: "2026-01-01T00:00:00Z", Output: outputName}
+	pendingRecord := model.ToRetireAPIKeyIdsItems{ID: "pending-key-id", RetiredAt: "2025-01-01T00:00:00Z", Output: outputName}
+
+	tests := []struct {
+		name        string
+		outputs     map[string]*model.PolicyOutput
+		wantErr     bool
+		wantOutputs map[string]*model.PolicyOutput
+	}{
+		{
+			name: "stored key is parked and cleared",
+			outputs: map[string]*model.PolicyOutput{
+				outputName: {
+					APIKey:            "active-key-id:secret",
+					APIKeyID:          record.ID,
+					PermissionsHash:   "hash",
+					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{pendingRecord},
+				},
+			},
+			wantOutputs: map[string]*model.PolicyOutput{
+				outputName: {ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{pendingRecord, record}},
+			},
+		},
+		{
+			name: "already parked key is not duplicated",
+			outputs: map[string]*model.PolicyOutput{
+				outputName: {APIKeyID: record.ID, ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{record}},
+			},
+			wantOutputs: map[string]*model.PolicyOutput{
+				outputName: {ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{record}},
+			},
+		},
+		{
+			name: "stored key differs from expected key fails and leaves document unchanged",
+			outputs: map[string]*model.PolicyOutput{
+				outputName: {APIKeyID: "unexpected-key-id", ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{pendingRecord}},
+			},
+			wantErr: true,
+			wantOutputs: map[string]*model.PolicyOutput{
+				outputName: {APIKeyID: "unexpected-key-id", ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{pendingRecord}},
+			},
+		},
+		{
+			name: "output already gone leaves document unchanged",
+			outputs: map[string]*model.PolicyOutput{
+				"other": {APIKeyID: "other-key-id"},
+			},
+			wantOutputs: map[string]*model.PolicyOutput{
+				"other": {APIKeyID: "other-key-id"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testlog.SetLogger(t).WithContext(t.Context())
+			index, bulker := ftesting.SetupCleanIndex(ctx, t, dl.FleetAgents)
+			agentID := createAgent(ctx, t, index, bulker, tc.outputs)
+
+			body, err := renderRetireActiveKeyPainlessScript(outputName, record)
+			require.NoError(t, err)
+			err = bulker.Update(ctx, dl.FleetAgents, agentID, body)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			agent, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantOutputs, agent.Outputs)
 		})

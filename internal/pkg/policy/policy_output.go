@@ -327,13 +327,7 @@ func (p *Output) prepareWithoutAPIKey(
 	// persists so the ack/checkin gate can retire the key — the same deferred pattern used
 	// by retireRemovedOutputs for surviving outputs.
 	retiring := p.newRetirementRecord(p.Name, prev)
-	fields := map[string]any{
-		dl.FieldPolicyOutputToRetireAPIKeyIDs: retiring,
-		dl.FieldPolicyOutputAPIKeyID:          "",
-		dl.FieldPolicyOutputAPIKey:            "",
-		dl.FieldPolicyOutputPermissionsHash:   "",
-	}
-	body, err := renderUpdatePainlessScript(p.Name, fields)
+	body, err := renderRetireActiveKeyPainlessScript(p.Name, retiring)
 	if err != nil {
 		return fmt.Errorf("could not render update script to retire previous output API key: %w", err)
 	}
@@ -592,9 +586,9 @@ ctx._source['outputs'][params.output_name].%s=params.%s;`, field, field)
 
 // retireRemovedOutputScript moves the removed output's retirement records onto the surviving
 // output and removes the removed output's entry. Records are read from the stored document, so
-// records removed earlier in the same check-in are not copied back. The active key is only
-// parked if the stored api_key_id still matches params.active; otherwise the update is a noop
-// so a key we did not expect is never dropped with the entry.
+// records removed earlier in the same check-in are not copied back. If the entry is already
+// gone the update is a noop. If the stored api_key_id no longer matches the in memory active key,
+// the script fails so the policy is not delivered. Will be retried on the next check-in.
 const retireRemovedOutputScript = `
 def outputs = ctx._source['outputs'];
 if (outputs == null) { ctx.op = 'noop'; return; }
@@ -602,7 +596,7 @@ def removed = outputs.get(params.removed_output_name);
 if (removed == null) { ctx.op = 'noop'; return; }
 def storedKeyID = removed.get('` + dl.FieldPolicyOutputAPIKeyID + `');
 boolean hasStoredKey = storedKeyID != null && storedKeyID != '';
-if (hasStoredKey && (params.active == null || storedKeyID != params.active.get('id'))) { ctx.op = 'noop'; return; }
+if (hasStoredKey && (params.active == null || storedKeyID != params.active.get('id'))) { throw new IllegalStateException('` + staleOutputMsg + `'); }
 if (outputs.get(params.output_name) == null) { outputs.put(params.output_name, new HashMap()); }
 def survivor = outputs.get(params.output_name);
 if (survivor.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { survivor.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
@@ -627,6 +621,38 @@ func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputN
 		"output_name":         survivingOutputName,
 		"removed_output_name": removedOutputName,
 		"active":              active,
+	})
+}
+
+const staleOutputMsg = "output API key changed since the agent was read"
+
+// retireActiveKeyScript parks params.record on the output and clears its active key fields. If
+// the entry is already gone the update is a noop. If the stored api_key_id no longer matches the
+// retired key, another request replaced the key after the agent was read: the script fails so the
+// newer key is not cleared without being parked, and the next check-in prepares the policy again.
+const retireActiveKeyScript = `
+def outputs = ctx._source['outputs'];
+if (outputs == null) { ctx.op = 'noop'; return; }
+def output = outputs.get(params.output_name);
+if (output == null) { ctx.op = 'noop'; return; }
+def storedKeyID = output.get('` + dl.FieldPolicyOutputAPIKeyID + `');
+if ((storedKeyID == null ? '' : storedKeyID) != params.record.get('id')) { throw new IllegalStateException('` + staleOutputMsg + `'); }
+if (output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { output.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
+def records = output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `');
+boolean parked = false;
+for (def r : records) { if (r.get('id') == params.record.get('id')) { parked = true; } }
+if (!parked) { records.add(params.record); }
+output.put('` + dl.FieldPolicyOutputAPIKeyID + `', '');
+output.put('` + dl.FieldPolicyOutputAPIKey + `', '');
+output.put('` + dl.FieldPolicyOutputPermissionsHash + `', '');
+`
+
+// renderRetireActiveKeyPainlessScript renders a single update that parks record, the retirement
+// record of outputName's active API key, and clears the active key fields, see [retireActiveKeyScript].
+func renderRetireActiveKeyPainlessScript(outputName string, record model.ToRetireAPIKeyIdsItems) ([]byte, error) {
+	return painlessScriptBody(retireActiveKeyScript, map[string]any{
+		"output_name": outputName,
+		"record":      record,
 	})
 }
 
