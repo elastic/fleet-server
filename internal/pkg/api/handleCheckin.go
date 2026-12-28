@@ -79,6 +79,7 @@ var validActionTypes = map[string]bool{
 	string(REQUESTDIAGNOSTICS):   true,
 	string(SETTINGS):             true,
 	string(UNENROLL):             true,
+	string(REVERTUNENROLL):       true,
 	string(UPGRADE):              true,
 	string(MIGRATE):              true,
 	string(PRIVILEGELEVELCHANGE): true,
@@ -1200,10 +1201,12 @@ func convertActionData(aType ActionType, raw json.RawMessage) (ad Action_Data, e
 		}
 		err = ad.FromActionRequestDiagnostics(d)
 		return
-	case UNENROLL, UNINSTALL, RESTART: // Action types with no data
+	case UNENROLL, UNINSTALL, RESTART, REVERTUNENROLL: // Action types with no data
 		// UNINSTALL and RESTART carry no data. For UNINSTALL, tamper-protection
 		// removal is handled by the preceding UNENROLL action; scheduling uses the
-		// action's top-level start_time, not a data field.
+		// action's top-level start_time, not a data field. REVERT_UNENROLL carries no
+		// data either: it simply returns a pending-uninstall agent to normal
+		// operation.
 		return ad, nil
 	case MIGRATE:
 		d := ActionMigrate{}

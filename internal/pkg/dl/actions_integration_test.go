@@ -154,3 +154,48 @@ func TestFindActionIntegration(t *testing.T) {
 		assert.Empty(t, action)
 	})
 }
+
+func TestFindActionSeqNoForAgentIntegration(t *testing.T) {
+	ctx := testlog.SetLogger(t).WithContext(t.Context())
+	index, bulker := ftesting.SetupCleanIndex(ctx, t, FleetActions)
+
+	// A bulk action split into batches: each document addresses different agents
+	// and gets its own _seq_no, in the order the documents are written. agent-3 is
+	// listed in two batches.
+	batches := []model.Action{
+		{Id: "doc-batch-1", ActionID: "bulk-action", Type: "UNENROLL", Agents: []string{"agent-1", "agent-3"}},
+		{Id: "doc-batch-2", ActionID: "bulk-action", Type: "UNENROLL", Agents: []string{"agent-2", "agent-3"}},
+	}
+	seqNos := make(map[string]int64, len(batches))
+	for _, batch := range batches {
+		require.NoError(t, ftesting.StoreActions(ctx, bulker, index, []model.Action{batch}))
+		hits, err := findActionsHits(ctx, bulker, index, []byte(`{"seq_no_primary_term":true,"query":{"ids":{"values":["`+batch.Id+`"]}}}`), nil)
+		require.NoError(t, err)
+		require.Len(t, hits.Hits, 1)
+		seqNos[batch.Id] = hits.Hits[0].SeqNo
+	}
+	require.Greater(t, seqNos["doc-batch-2"], seqNos["doc-batch-1"], "expected the later batch to get a higher _seq_no")
+
+	tests := []struct {
+		name      string
+		agentID   string
+		wantSeqNo int64
+		wantErr   error
+	}{
+		{name: "the agent in the first batch gets its _seq_no", agentID: "agent-1", wantSeqNo: seqNos["doc-batch-1"]},
+		{name: "the agent in the second batch gets its _seq_no", agentID: "agent-2", wantSeqNo: seqNos["doc-batch-2"]},
+		{name: "an agent in both batches gets the lowest _seq_no", agentID: "agent-3", wantSeqNo: seqNos["doc-batch-1"]},
+		{name: "an agent in no batch is not found", agentID: "agent-4", wantErr: ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seqNo, err := FindActionSeqNoForAgent(ctx, bulker, "bulk-action", tt.agentID, WithIndexName(index))
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.wantErr)
+			}
+			assert.Equal(t, tt.wantSeqNo, seqNo)
+		})
+	}
+}

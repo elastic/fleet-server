@@ -68,6 +68,8 @@ const (
 	FieldUpgradeInfo           = "upgrade"
 	FieldAvailableRollbacks    = "rollbacks"
 
+	FieldUninstallTransitionSeqNo = "uninstall_transition_seq_no"
+
 	FieldAuditUnenrolledTime   = "audit_unenrolled_time"
 	FieldAuditUnenrolledReason = "audit_unenrolled_reason"
 	FieldUninstalledAt         = "uninstalled_at"

@@ -34,6 +34,7 @@ const (
 	PRIVILEGELEVELCHANGE ActionType = "PRIVILEGE_LEVEL_CHANGE"
 	REQUESTDIAGNOSTICS   ActionType = "REQUEST_DIAGNOSTICS"
 	RESTART              ActionType = "RESTART"
+	REVERTUNENROLL       ActionType = "REVERT_UNENROLL"
 	SETTINGS             ActionType = "SETTINGS"
 	UNENROLL             ActionType = "UNENROLL"
 	UNINSTALL            ActionType = "UNINSTALL"
@@ -58,6 +59,8 @@ func (e ActionType) Valid() bool {
 	case REQUESTDIAGNOSTICS:
 		return true
 	case RESTART:
+		return true
+	case REVERTUNENROLL:
 		return true
 	case SETTINGS:
 		return true
@@ -522,6 +525,9 @@ type ActionRequestDiagnosticsAdditionalMetrics string
 
 // ActionRestart The RESTART action data.
 type ActionRestart = interface{}
+
+// ActionRevertUnenroll The REVERT_UNENROLL action data.
+type ActionRevertUnenroll = interface{}
 
 // ActionSettings The SETTINGS action data.
 type ActionSettings struct {
@@ -1824,6 +1830,32 @@ func (t *Action_Data) FromActionUnenroll(v ActionUnenroll) error {
 
 // MergeActionUnenroll performs a merge with any union data inside the Action_Data, using the provided ActionUnenroll
 func (t *Action_Data) MergeActionUnenroll(v ActionUnenroll) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsActionRevertUnenroll returns the union data inside the Action_Data as a ActionRevertUnenroll
+func (t Action_Data) AsActionRevertUnenroll() (ActionRevertUnenroll, error) {
+	var body ActionRevertUnenroll
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromActionRevertUnenroll overwrites any union data inside the Action_Data as the provided ActionRevertUnenroll
+func (t *Action_Data) FromActionRevertUnenroll(v ActionRevertUnenroll) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeActionRevertUnenroll performs a merge with any union data inside the Action_Data, using the provided ActionRevertUnenroll
+func (t *Action_Data) MergeActionRevertUnenroll(v ActionRevertUnenroll) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
