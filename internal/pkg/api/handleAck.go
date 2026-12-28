@@ -529,7 +529,6 @@ func (ack *AckT) updateAgentDoc(ctx context.Context,
 		dl.FleetAgents,
 		agentID,
 		body,
-		bulk.WithRefresh(),
 		bulk.WithRetryOnConflict(3),
 	)
 
