@@ -224,7 +224,7 @@ func TestUpdateAgentDoc(t *testing.T) {
 			logger := testlog.SetLogger(t)
 			agentID := uuid.Must(uuid.NewV4()).String()
 			agent := &model.Agent{
-				Id:                agentID,
+				ESDocument:        model.ESDocument{Id: agentID},
 				Active:            true,
 				EnrolledAt:        time.Now().UTC().Format(time.RFC3339),
 				PolicyID:          tc.storedPolicyID,
@@ -264,8 +264,15 @@ func TestHandleActionResultNonUpgrade(t *testing.T) {
 
 	agentID := uuid.Must(uuid.NewV4()).String()
 	actionID := uuid.Must(uuid.NewV4()).String()
-	agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: agentID, Version: "9.0.0"}}
-	action := model.Action{Id: "doc", ActionID: actionID, Type: "SETTINGS"}
+	agent := &model.Agent{
+		ESDocument: model.ESDocument{Id: agentID},
+		Agent:      &model.AgentMetadata{ID: agentID, Version: "9.0.0"},
+	}
+	action := model.Action{
+		ESDocument: model.ESDocument{Id: "doc"},
+		ActionID:   actionID,
+		Type:       "SETTINGS",
+	}
 
 	rawEvent, err := json.Marshal(map[string]any{"action_id": actionID, "agent_id": agentID})
 	require.NoError(t, err)

@@ -30,7 +30,7 @@ func createActionResult(ctx context.Context, bulker bulk.Bulk, index string, acr
 	}
 
 	id := acr.ActionID + ":" + acr.AgentID
-	_, err = bulker.Create(ctx, index, id, body, bulk.WithRefresh())
+	_, err = bulker.Create(ctx, index, id, body)
 	// ignoring version conflict in case the same action result is tried to be created multiple times (unique id with actionID and agentID)
 	if errors.Is(err, es.ErrElasticVersionConflict) {
 		zerolog.Ctx(ctx).Debug().Err(err).Str("id", id).Msg("action result already exists, ignoring")
