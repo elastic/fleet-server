@@ -567,10 +567,10 @@ func TestReadRawRequestEncoding(t *testing.T) {
 				}
 				return resp, nil
 			})
-			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+			bulker := NewBulker(transport, nil, WithFlushThresholdCount(1))
 			ctx := runBulker(t, bulker)
 
-			item, err := bulker.ReadRaw(ctx, tt.index, tt.id, WithFlushAfter(1))
+			item, err := bulker.ReadRaw(ctx, tt.index, tt.id)
 			require.NoError(t, err)
 			require.NotNil(t, item)
 			require.Len(t, gotReq.Docs, 1)
