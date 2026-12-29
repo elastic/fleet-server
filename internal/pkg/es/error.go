@@ -21,13 +21,13 @@ const (
 	illegalArgumentErrorType   = "illegal_argument_exception"
 	indexClosedErrorType       = "index_closed_exception"
 	securityErrorType          = "security_exception"
+	shardRestoringErrorType    = "shard_restoring_exception"
 	indexNotFoundErrorType     = "index_not_found_exception"
 	timeoutErrorType           = "timeout_exception"
 	versionConflictErrorType   = "version_conflict_engine_exception"
 	circuitBreakingErrorType   = "circuit_breaking_exception"
 	rejectedExecutionErrorType = "es_rejected_execution_exception"
 	noShardAvailableErrorType  = "no_shard_available_action_exception"
-	shardRestoringErrorType    = "shard_restoring_exception"
 )
 
 // TODO: Why do we have both ErrElastic and ErrorT?  Very strange.
@@ -120,12 +120,12 @@ var (
 		illegalArgumentErrorType:   http.StatusBadRequest,
 		indexClosedErrorType:       http.StatusBadRequest,
 		securityErrorType:          http.StatusForbidden,
+		shardRestoringErrorType:    http.StatusForbidden,
 		indexNotFoundErrorType:     http.StatusNotFound,
 		timeoutErrorType:           http.StatusRequestTimeout,
 		circuitBreakingErrorType:   http.StatusTooManyRequests,
 		rejectedExecutionErrorType: http.StatusTooManyRequests,
 		noShardAvailableErrorType:  http.StatusServiceUnavailable,
-		shardRestoringErrorType:    http.StatusServiceUnavailable,
 	}
 )
 

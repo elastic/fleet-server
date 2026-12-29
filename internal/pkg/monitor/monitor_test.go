@@ -61,7 +61,7 @@ func TestSimpleMonitor_ShardRestoringInInitLoop(t *testing.T) {
 		// sleep unblocks immediately instead of waiting retryDelay.
 		cancel()
 		return &http.Response{
-			StatusCode: http.StatusConflict,
+			StatusCode: http.StatusForbidden,
 			Body:       io.NopCloser(strings.NewReader(shardRestoringBody)),
 			Header:     h,
 		}, nil
@@ -105,7 +105,7 @@ func TestSimpleMonitor_ShardRestoringInPollLoop(t *testing.T) {
 		// retry sleep unblocks immediately.
 		cancel()
 		return &http.Response{
-			StatusCode: http.StatusConflict,
+			StatusCode: http.StatusForbidden,
 			Body:       io.NopCloser(strings.NewReader(shardRestoringBody)),
 			Header:     h,
 		}, nil

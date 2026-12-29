@@ -207,7 +207,7 @@ func TestErrorTranslation(t *testing.T) {
 			0,
 		},
 		{
-			409,
+			http.StatusForbidden,
 			"shard restoring error",
 			[]byte("this will have shard_restoring_exception included"),
 			true,
@@ -216,7 +216,7 @@ func TestErrorTranslation(t *testing.T) {
 			0,
 		},
 		{
-			409,
+			http.StatusForbidden,
 			"detailed shard restoring error",
 			errorTinBytes(ErrorT{
 				Type:   "shard_restoring_exception",
@@ -277,7 +277,7 @@ func TestErrorTranslation(t *testing.T) {
 		},
 		{
 			NoStatus,
-			"shard restoring without status maps to 503",
+			"shard restoring without status maps to 403",
 			errorTinBytes(ErrorT{
 				Type:   "shard_restoring_exception",
 				Reason: "shard is being restored",
@@ -285,7 +285,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			shardRestoringErrorType,
 			"shard is being restored",
-			http.StatusServiceUnavailable,
+			http.StatusForbidden,
 		},
 		{
 			NoStatus,
