@@ -1,0 +1,113 @@
+version: 9.5.8
+entries:
+    - kind: bug-fix
+      summary: Stop setting ReportFullState on every OpAMP response
+      description: |
+        Fleet Server now sets the OpAMP ReportFullState flag only for a new or replaced
+        enrollment and when the agent's sequence number shows drift. Setting it on every
+        response made opamp-go HTTP clients skip their polling interval and check in back
+        to back with their full state.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8197
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1793877966
+      file:
+        name: 1793877966-opamp-report-full-state-on-enrollment-and-drift.yaml
+        checksum: 3d9aa4ea913f4fa0c41baa840deae21f6ef57548
+    - kind: bug-fix
+      summary: Load only the needed policies from Elasticsearch
+      description: Fleet Server loads only the policies that it needs in its health checks and in static token enrollments instead of all the policies.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8224
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1793990102
+      file:
+        name: 1793990102-load-only-the-needed-policies.yaml
+        checksum: 8b3c0b5f60882fd2aeff08c061e1c31335ecb043
+    - kind: enhancement
+      summary: Update Go to 1.27.4
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8247
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1794821809
+      file:
+        name: 1794821809-Update-Go-to-1.27.4.yaml
+        checksum: ab9410db7692fa0147aa773ebf2fd0abe9bf7eda
+    - kind: bug-fix
+      summary: Fail static token enrollments when the token has no policy ID
+      description: Fleet Server rejects enrollments that use a static policy token without a policy_id.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8224
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1794923954
+      file:
+        name: 1794923954-static-token-empty-policy-id.yaml
+        checksum: 619d087c0293fb0595c4572bac38e282b7302783
+    - kind: bug-fix
+      summary: Fix doubled route metrics and missing request logs when OpAMP is enabled
+      description: When the OpAMP endpoint was enabled, Fleet Server counted each API request two times in the active and total route metrics. Requests that a route limit rejected did not show in the request log or in APM. Fleet Server now counts each request one time and logs and traces rejected requests like other responses.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8276
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1795003967
+      file:
+        name: 1795003967-fix-doubled-route-metrics-and-missing-request-logs-when-opamp-is-enabled.yaml
+        checksum: 0bf86659e7be856fbb9e9954aad4c139c6a260a3
+    - kind: bug-fix
+      summary: Preserve policy updates during initial policy loads
+      description: |
+        Fix lost notifications and stale cached policies that can occur during
+        long initial policy loads.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8277
+      issue:
+        - https://github.com/elastic/fleet-server/issues/8275
+      impact: ""
+      action: ""
+      timestamp: 1795010196
+      file:
+        name: 1795010196-preserve-policy-updates-during-initial-policy-loads.yaml
+        checksum: 0af2edfa8d5102448cd37efe2f71261f31aeb0b3
+    - kind: bug-fix
+      summary: remove local metadata keys that the agent no longer sends
+      description: ""
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8421
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1795455583
+      file:
+        name: 1795455583-remove-local-metadata-keys-that-the-agent-no-longer-sends.yaml
+        checksum: 8591c3f8681eb1fe5449002fa8915182cac201de
+    - kind: bug-fix
+      summary: Dispatch actions only to the Elastic Agents connected to each Fleet Server
+      description: Each Fleet Server instance dispatches an action only to the Elastic Agents that are connected to it. In large-scale environments Fleet Server uses less memory and Elastic Agents get actions with less delay.
+      component: fleet-server
+      pr:
+        - https://github.com/elastic/fleet-server/pull/8391
+      issue: []
+      impact: ""
+      action: ""
+      timestamp: 1795539592
+      file:
+        name: 1795539592-dispatch-to-connected-agents.yaml
+        checksum: 0c8270f5e954f87e4222c64d0993a11f508d484f

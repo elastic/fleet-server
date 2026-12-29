@@ -6,13 +6,20 @@ package model
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
-	"github.com/elastic/elastic-agent-libs/str"
+	"github.com/elastic/beats/v7/pkg/str"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/smap"
+)
+
+var (
+	errInvalidStartTime     = errors.New("invalid start time")
+	errAgentIndexOutOfRange = errors.New("agent index out of range")
 )
 
 // Time returns the time for the current leader.
@@ -49,7 +56,8 @@ func (a *Agent) CheckDifferentVersion(ver string) string {
 }
 
 // APIKeyIDs returns all the API keys, the valid, in-use as well as the one
-// marked to be retired.
+// marked to be retired. This includes the access API key (used to communicate
+// with Fleet) and all output API keys.
 func (a *Agent) APIKeyIDs() []ToRetireAPIKeyIdsItems {
 	if a == nil {
 		return nil
@@ -63,6 +71,21 @@ func (a *Agent) APIKeyIDs() []ToRetireAPIKeyIdsItems {
 		})
 	}
 
+	keys = append(keys, a.OutputAPIKeyIDs()...)
+
+	return keys
+}
+
+// OutputAPIKeyIDs returns the API keys used by the agent's outputs (for example
+// the Elasticsearch output), both the in-use keys and the ones marked to be
+// retired. Unlike APIKeyIDs it deliberately excludes the access API key, so it
+// can be used to invalidate an agent's output keys (stopping it from shipping
+// data) while keeping it able to communicate with Fleet.
+func (a *Agent) OutputAPIKeyIDs() []ToRetireAPIKeyIdsItems {
+	if a == nil {
+		return nil
+	}
+	keys := make([]ToRetireAPIKeyIdsItems, 0, len(a.Outputs))
 	for outputName, output := range a.Outputs {
 		if output.APIKeyID != "" {
 			name := ""
@@ -84,7 +107,6 @@ func (a *Agent) APIKeyIDs() []ToRetireAPIKeyIdsItems {
 	}
 
 	return keys
-
 }
 
 // FeatureIncludeTagsInEvents is the policy feature that adds the agent tags to the events.
@@ -147,6 +169,49 @@ func (a *Agent) ComputeTagsHash() (string, error) {
 		return "", nil
 	}
 	return smap.Map{"tags": tags}.Hash()
+}
+
+// ActionRollout builds per-agent actions for an Action across its rollout window.
+type ActionRollout struct {
+	action   Action
+	start    time.Time
+	duration time.Duration
+	total    int
+}
+
+// NewActionRollout prepares an Action for per-agent dispatch by parsing its start time once.
+func NewActionRollout(a Action) (ActionRollout, error) {
+	r := ActionRollout{
+		action:   a,
+		duration: time.Duration(a.RolloutDurationSeconds) * time.Second,
+		total:    len(a.Agents),
+	}
+	r.action.Agents = nil
+	r.action.StartTime = ""
+
+	if a.StartTime == "" {
+		return r, nil
+	}
+	start, err := time.Parse(time.RFC3339, a.StartTime)
+	if err != nil {
+		return r, fmt.Errorf("%w: %w", errInvalidStartTime, err)
+	}
+	r.start = start
+	return r, nil
+}
+
+// ForAgent returns the action for the target agent at position i with its start time in the
+// rollout.
+func (r ActionRollout) ForAgent(i int) (Action, error) {
+	if i < 0 || i >= r.total {
+		return Action{}, fmt.Errorf("%w: %d for %d agents", errAgentIndexOutOfRange, i, r.total)
+	}
+	a := r.action
+	if !r.start.IsZero() {
+		offset := (r.duration * time.Duration(i)) / time.Duration(r.total)
+		a.StartTime = r.start.Add(offset).Format(time.RFC3339)
+	}
+	return a, nil
 }
 
 func cloneOTelService(s *Service) *Service {

@@ -2,6 +2,8 @@
 // or more contributor license agreements. Licensed under the Elastic License 2.0;
 // you may not use this file except in compliance with the Elastic License 2.0.
 
+//go:generate go run github.com/mailru/easyjson/easyjson schema.go
+
 package bulk
 
 import (
@@ -88,9 +90,14 @@ type MgetResponseItem struct {
 	//	Routing    string          `json:"_routing"`
 	Source json.RawMessage `json:"_source"`
 	//	Fields     json.RawMessage `json:"_fields"`
+	Error json.RawMessage `json:"error,omitempty"`
 }
 
 func (i *MgetResponseItem) deriveError() error {
+	if len(i.Error) > 0 {
+		// Elasticsearch _mget errors omit the status field.
+		return es.TranslateError(es.NoStatus, i.Error)
+	}
 	if !i.Found {
 		return es.ErrElasticNotFound
 	}
@@ -111,6 +118,9 @@ type MsearchResponseItem struct {
 	Aggregations map[string]es.Aggregation `json:"aggregations,omitempty"`
 
 	Error json.RawMessage `json:"error,omitempty"`
+
+	// RequestError is set when the HTTP request fails.
+	RequestError error `json:"-"`
 }
 
 //easyjson:json

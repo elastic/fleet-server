@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // test cases have some duplication
 package api
 
 import (
@@ -18,10 +17,12 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/rs/zerolog"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
+	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	"github.com/elastic/fleet-server/v7/internal/pkg/policy"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
@@ -182,8 +184,8 @@ func TestHandleAckEvents(t *testing.T) {
 	}
 
 	agent := &model.Agent{
-		ESDocument: model.ESDocument{Id: "ab12dcd8-bde0-4045-92dc-c4b27668d735"},
-		Agent:      &model.AgentMetadata{Version: "8.0.0"},
+		Id:    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+		Agent: &model.AgentMetadata{Version: "8.0.0"},
 	}
 
 	ctx := context.Background()
@@ -209,6 +211,9 @@ func TestHandleAckEvents(t *testing.T) {
 		res    AckResponse
 		err    error
 		bulker func(t *testing.T) *ftesting.MockBulk
+		// agent, when set, overrides the shared default agent for the test case
+		// (used to control local_metadata, e.g. the "uninstallable" flag).
+		agent *model.Agent
 	}{
 		{
 			name: "nil",
@@ -297,11 +302,10 @@ func TestHandleAckEvents(t *testing.T) {
 			}}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UPGRADE"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 				return m
@@ -320,15 +324,24 @@ func TestHandleAckEvents(t *testing.T) {
 			}}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNINSTALL"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
-				// handleUnenroll marks the agent inactive (invalidating its API keys); the
-				// Update call proves UNINSTALL is dispatched through the invalidation path.
-				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+				// handleUnenroll marks the agent inactive (invalidating its API keys),
+				// stamps unenrolled_at (paired with active: false), clears
+				// uninstall_pending[_since], and because this is an UNINSTALL ack also
+				// records uninstalled_at so the agent is distinguishable from a plain
+				// unenrolled one.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"active":false`) &&
+							strings.Contains(s, `"unenrolled_at"`) &&
+							strings.Contains(s, `"uninstalled_at"`) &&
+							strings.Contains(s, `"uninstall_pending_since":null`)
+					}), mock.Anything).Return(nil).Once()
 				return m
 			},
 		},
@@ -346,15 +359,196 @@ func TestHandleAckEvents(t *testing.T) {
 			}}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNINSTALL"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				// No Update mock: a cancelled/failed UNINSTALL must NOT invalidate the
 				// agent's keys or mark it inactive, so the agent keeps running. An
 				// unexpected Update call would fail this test.
+				return m
+			},
+		},
+		{
+			// UNENROLL from an agent that advertises UNINSTALL support (via the
+			// "uninstallable" flag in local_metadata) is the first step of the
+			// remote-uninstall flow: it must keep the agent's credentials and only
+			// record uninstall_pending, NOT deactivate the agent. The matched Update
+			// proves the pending-uninstall path; a deactivating update (active:false)
+			// would not match and fail.
+			name: "unenroll action from uninstallable agent enters pending-uninstall and keeps credentials",
+			agent: &model.Agent{
+				Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:          &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID: "access-key-id",
+				LocalMetadata:  json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						APIKey:          "es-output-key",
+						APIKeyID:        "es-output-key-id",
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // an UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// Only the output key is invalidated; the access key is kept so the
+				// agent can still receive the follow-up UNINSTALL. The exact-match on
+				// the output key id implicitly asserts the access key is not included.
+				m.On("APIKeyInvalidate", mock.Anything, []string{"es-output-key-id"}).Return(nil).Once()
+				// The update enters pending-uninstall (not deactivating) and clears
+				// the output key fields on the doc while keeping permissions_hash, so
+				// the check-in recovery guard regenerates the key on re-enroll.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							// uninstall_pending_since records when the flag flipped.
+							strings.Contains(s, `"uninstall_pending_since"`) &&
+							// unenrolled_at must NOT be set while the agent stays active.
+							!strings.Contains(s, `"unenrolled_at"`) &&
+							!strings.Contains(s, `"active"`) &&
+							strings.Contains(s, `"api_key":""`) &&
+							strings.Contains(s, `"api_key_id":""`) &&
+							strings.Contains(s, `"permissions_hash":"oldhash"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A redelivered/retried UNENROLL ack for an agent that is already in the
+			// pending-uninstall state must NOT overwrite uninstall_pending_since: the
+			// timestamp records when the agent first entered the state. The agent is
+			// loaded with uninstall_pending already true (and its output keys already
+			// cleared), so the update still sets uninstall_pending:true but omits
+			// uninstall_pending_since.
+			name: "duplicate unenroll ack does not overwrite uninstall_pending_since",
+			agent: &model.Agent{
+				Id:               "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:            &model.AgentMetadata{Version: "8.0.0"},
+				AccessAPIKeyID:   "access-key-id",
+				LocalMetadata:    json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+				UninstallPending: true,
+				Outputs: map[string]*model.PolicyOutput{
+					"default": {
+						APIKey:          "", // already cleared on the first pending ack
+						APIKeyID:        "",
+						PermissionsHash: "oldhash",
+						Type:            policy.OutputTypeElasticsearch,
+					},
+				},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // a redelivered UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// Output keys are already cleared, so there is nothing to invalidate:
+				// an APIKeyInvalidate call would be unexpected and fail the test.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"uninstall_pending":true`) &&
+							// the original timestamp must be preserved (not re-stamped).
+							!strings.Contains(s, `"uninstall_pending_since"`) &&
+							!strings.Contains(s, `"unenrolled_at"`) &&
+							!strings.Contains(s, `"active"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// A batch containing both an UNENROLL and a terminal UNINSTALL ack must
+			// take the terminal path only: the agent is invalidated and deactivated,
+			// and the pending-uninstall transition is skipped so the agent is not
+			// left inactive-but-pending. Exactly one deactivating update (active:false)
+			// must happen; a second update setting uninstall_pending would be
+			// unmatched and fail the test.
+			name: "batch with unenroll and terminal uninstall takes terminal path only",
+			agent: &model.Agent{
+				Id:            "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent:         &model.AgentMetadata{Version: "8.0.0"},
+				LocalMetadata: json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+			},
+			events: []AckRequest_Events_Item{
+				{json.RawMessage(`{"action_id": "1b12dcd8-bde0-4045-92dc-c4b27668d731"}`)}, // UNENROLL
+				{json.RawMessage(`{"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"}`)}, // UNINSTALL
+			},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK), newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`),
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNINSTALL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				// Only the terminal (deactivating) update is allowed. A pending update
+				// (uninstall_pending without active) would not match and fail. The
+				// terminal update stamps unenrolled_at (paired with active: false)
+				// alongside uninstalled_at.
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						s := string(body)
+						return strings.Contains(s, `"active":false`) &&
+							strings.Contains(s, `"uninstalled_at"`) &&
+							strings.Contains(s, `"unenrolled_at"`)
+					}), mock.Anything).Return(nil).Once()
+				return m
+			},
+		},
+		{
+			// UNENROLL from an agent that does NOT advertise UNINSTALL support (no
+			// "uninstallable" flag in local_metadata, e.g. an older agent) keeps the
+			// legacy behavior: invalidate credentials immediately and deactivate the
+			// agent. The matched deactivating update (active:false) proves the legacy
+			// invalidation path was taken instead of pending-uninstall.
+			name: "unenroll action from legacy agent invalidates api key",
+			agent: &model.Agent{
+				Id:    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+				Agent: &model.AgentMetadata{Version: "8.0.0"},
+			},
+			events: []AckRequest_Events_Item{{
+				json.RawMessage(`{
+				"action_id": "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+			    }`), // an UNENROLL action
+			}},
+			res: newAckResponse(false, []AckResponseItem{newAckResponseItem(http.StatusOK)}),
+			bulker: func(t *testing.T) *ftesting.MockBulk {
+				m := ftesting.NewMockBulk()
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
+					Hits: []es.HitT{{
+						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
+					}}}, nil)
+				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+				m.On("Update", mock.Anything, mock.Anything, mock.Anything,
+					mock.MatchedBy(func(body []byte) bool {
+						return strings.Contains(string(body), `"active"`)
+					}), mock.Anything).Return(nil).Once()
 				return m
 			},
 		},
@@ -371,11 +565,10 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNENROLL"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("network error"))
 				return m
 			},
@@ -394,11 +587,10 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"MIGRATE"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("network error"))
 				return m
 			},
@@ -417,11 +609,10 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UNINSTALL"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("network error"))
 				return m
 			},
@@ -437,11 +628,10 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusInternalServerError)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UPGRADE"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", errors.New("network error"))
 				return m
 			},
@@ -457,11 +647,10 @@ func TestHandleAckEvents(t *testing.T) {
 			res: newAckResponse(true, []AckResponseItem{newAckResponseItem(http.StatusServiceUnavailable)}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UPGRADE"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", &es.ErrElastic{Status: http.StatusServiceUnavailable, Reason: http.StatusText(http.StatusServiceUnavailable)})
 				return m
 			},
@@ -480,11 +669,10 @@ func TestHandleAckEvents(t *testing.T) {
 			}}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"UPGRADE"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", &es.ErrElastic{Status: http.StatusServiceUnavailable, Reason: http.StatusText(http.StatusServiceUnavailable)})
 				return m
 			},
@@ -552,27 +740,23 @@ func TestHandleAckEvents(t *testing.T) {
 			}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733","type":"POLICY_CHANGE"}`),
-					}},
-				}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d731")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"1b12dcd8-bde0-4045-92dc-c4b27668d731","type":"UNENROLL"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "1b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"ab12dcd8-bde0-4045-92dc-c4b27668d73a","type":"UPGRADE"}`),
-					}},
-				}}, nil)
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+					}}}, nil)
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "2b12dcd8-bde0-4045-92dc-c4b27668d733")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"2b12dcd8-bde0-4045-92dc-c4b27668d733"}`),
-					}},
-				}}, nil)
+					}}}, nil)
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 				return m
@@ -627,11 +811,10 @@ func TestHandleAckEvents(t *testing.T) {
 			}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"ab12dcd8-bde0-4045-92dc-c4b27668d73a","type":"UPGRADE"}`),
-					}},
-				}}, nil).Once()
+					}}}, nil).Once()
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil).Once()
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 				return m
@@ -654,11 +837,10 @@ func TestHandleAckEvents(t *testing.T) {
 			}),
 			bulker: func(t *testing.T) *ftesting.MockBulk {
 				m := ftesting.NewMockBulk()
-				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+				m.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(matchAction(t, "ab12dcd8-bde0-4045-92dc-c4b27668d73a")), mock.Anything).Return(&es.ResultT{
 					Hits: []es.HitT{{
 						Source: []byte(`{"action_id":"ab12dcd8-bde0-4045-92dc-c4b27668d73a","type":"UPGRADE"}`),
-					}},
-				}}, nil).Once()
+					}}}, nil).Once()
 				m.On("Create", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("", nil).Once()
 				m.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
 				return m
@@ -677,7 +859,11 @@ func TestHandleAckEvents(t *testing.T) {
 			bulker := tc.bulker(t)
 			ack := NewAckT(cfg, bulker, cache)
 
-			res, err := ack.handleAckEvents(ctx, logger, agent, tc.events)
+			tcAgent := agent
+			if tc.agent != nil {
+				tcAgent = tc.agent
+			}
+			res, err := ack.handleAckEvents(ctx, logger, tcAgent, tc.events)
 			assert.Equal(t, tc.res, res)
 
 			if err != nil {
@@ -695,6 +881,54 @@ func TestHandleAckEvents(t *testing.T) {
 				}
 			}
 			bulker.AssertExpectations(t)
+		})
+	}
+}
+
+func TestAgentSupportsUninstall(t *testing.T) {
+	logger := testlog.SetLogger(t)
+
+	tests := []struct {
+		name string
+		meta json.RawMessage
+		want bool
+	}{
+		{
+			name: "nil local_metadata",
+			meta: nil,
+			want: false,
+		},
+		{
+			name: "empty object",
+			meta: json.RawMessage(`{}`),
+			want: false,
+		},
+		{
+			name: "uninstallable true",
+			meta: json.RawMessage(`{"elastic":{"agent":{"uninstallable":true}}}`),
+			want: true,
+		},
+		{
+			name: "uninstallable false",
+			meta: json.RawMessage(`{"elastic":{"agent":{"uninstallable":false}}}`),
+			want: false,
+		},
+		{
+			name: "uninstallable flag absent (legacy agent)",
+			meta: json.RawMessage(`{"elastic":{"agent":{"upgradeable":true}}}`),
+			want: false,
+		},
+		{
+			name: "malformed local_metadata",
+			meta: json.RawMessage(`{not json`),
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &model.Agent{LocalMetadata: tc.meta}
+			assert.Equal(t, tc.want, agentSupportsUninstall(logger, agent))
 		})
 	}
 }
@@ -797,13 +1031,12 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		context.Background(), []string{"toRetire1"}).
 		Return(nil)
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
-		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
+		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 			Hits: []es.HitT{{
 				Source: []byte(`{"data":{"outputs":{"remote1":{}}}}`),
-			}},
-		}}, nil).Once()
+			}}}, nil).Once()
 
 		m.On("CreateAndGetBulker", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(remoteBulker, false, nil)
 		m.On("GetBulker", "remote1").Return(nil)
@@ -828,11 +1061,10 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 
 	remoteBulker := ftesting.NewMockBulk()
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func(_ *testing.T) *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
-		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
-			Hits: []es.HitT{},
-		}}, nil).Once()
+		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
+			Hits: []es.HitT{}}, nil).Once()
 		m.On("GetBulker", "remote1").Return(nil)
 		// When the remote bulker cannot be resolved, the primary cluster is used as a fallback.
 		m.On("APIKeyInvalidate", mock.Anything, []string{"toRetire1"}).Return(nil).Once()
@@ -937,8 +1169,8 @@ func TestAckHandleUpgrade(t *testing.T) {
 			return m
 		},
 		agent: &model.Agent{
-			ESDocument: model.ESDocument{Id: "ab12dcd8-bde0-4045-92dc-c4b27668d735"},
-			Agent:      &model.AgentMetadata{Version: "8.0.0"},
+			Id:    "ab12dcd8-bde0-4045-92dc-c4b27668d735",
+			Agent: &model.AgentMetadata{Version: "8.0.0"},
 		},
 	}, {
 		name:  "keep upgrade_attempts if upgrade_details is not nil",
@@ -956,7 +1188,7 @@ func TestAckHandleUpgrade(t *testing.T) {
 			return m
 		},
 		agent: &model.Agent{
-			ESDocument:     model.ESDocument{Id: "ab12dcd8-bde0-4045-92dc-c4b27668d735"},
+			Id:             "ab12dcd8-bde0-4045-92dc-c4b27668d735",
 			Agent:          &model.AgentMetadata{Version: "8.0.0"},
 			UpgradeDetails: &model.UpgradeDetails{},
 		},
@@ -977,6 +1209,59 @@ func TestAckHandleUpgrade(t *testing.T) {
 
 			err := ack.handleUpgrade(ctx, logger, tc.agent, tc.event)
 			assert.NoError(t, err)
+			bulker.AssertExpectations(t)
+		})
+	}
+}
+
+func TestAckHandleActionResultUpgrade(t *testing.T) {
+	const (
+		actionID = "2b12dcd8-bde0-4045-92dc-c4b27668d733"
+		agentID  = "ab12dcd8-bde0-4045-92dc-c4b27668d735"
+	)
+	action := model.Action{Id: "doc", ActionID: actionID, Type: TypeUpgrade}
+	noRefresh := mock.MatchedBy(func(opts []bulk.Opt) bool { return len(opts) == 0 })
+
+	tests := []struct {
+		name       string
+		stored     *model.UpgradeDetails // the agent's stored upgrade_details
+		ackError   string
+		wantResult bool // the ack creates the result and updates the agent; otherwise it writes nothing
+	}{
+		{name: "stored upgrade_details match, no writes", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_WATCHING"}},
+		{name: "stored upgrade_details never progressed (scheduled)", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_SCHEDULED"}, wantResult: true},
+		{name: "stored upgrade_details never progressed (requested)", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_REQUESTED"}, wantResult: true},
+		{name: "no stored upgrade_details", wantResult: true},
+		{name: "stored upgrade_details for another action", stored: &model.UpgradeDetails{ActionID: "other-action", State: "UPG_WATCHING"}, wantResult: true},
+		{name: "stored upgrade_details match but the ack carries an error", stored: &model.UpgradeDetails{ActionID: actionID, State: "UPG_WATCHING"}, ackError: "upgrade failed", wantResult: true},
+	}
+
+	cfg := &config.Server{Limits: config.ServerLimits{}}
+	c, err := cache.New(config.Cache{NumCounters: 100, MaxCost: 100000})
+	require.NoError(t, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &model.Agent{Id: agentID, Agent: &model.AgentMetadata{ID: "agent", Version: "8.0.0"}, UpgradeDetails: tc.stored}
+			event := map[string]any{"action_id": actionID, "agent_id": "agent"}
+			if tc.ackError != "" {
+				event["error"] = tc.ackError
+			}
+			rawEvent, err := json.Marshal(event)
+			require.NoError(t, err)
+
+			bulker := ftesting.NewMockBulk() // without expectations, any call fails the test
+			if tc.wantResult {
+				resultMatches := mock.MatchedBy(func(p []byte) bool {
+					var r model.ActionResult
+					return json.Unmarshal(p, &r) == nil && r.Error == tc.ackError
+				})
+				bulker.On("Create", mock.Anything, dl.FleetActionsResults, actionID+":"+agentID, resultMatches, noRefresh).Return("", nil).Once()
+				bulker.On("Update", mock.Anything, dl.FleetAgents, agentID, mock.Anything, mock.Anything).Return(nil).Once()
+			}
+
+			ack := NewAckT(cfg, bulker, c)
+			err = ack.handleActionResult(context.Background(), testlog.SetLogger(t), agent, action, AckRequest_Events_Item{rawEvent})
+			require.NoError(t, err)
 			bulker.AssertExpectations(t)
 		})
 	}
@@ -1012,7 +1297,7 @@ func TestValidateAckRequest(t *testing.T) {
 			if tc.expErr == nil {
 				assert.NoError(t, err)
 			} else {
-				// Asserting error messages prior to ErrorAs becuase ErrorAs modifies
+				// Asserting error messages prior to ErrorAs because ErrorAs modifies
 				// the target error. If we assert error messages after calling ErrorAs
 				// we will end up with false positives.
 				assert.Equal(t, tc.expErr.Error(), err.Error())
@@ -1065,4 +1350,169 @@ func TestDeleteRetiredSecrets(t *testing.T) {
 		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
 		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
 	})
+}
+
+// TestHandlePolicyChangeGatesRetirementOnAckedRevision checks that the ack path gates on the
+// acked revision rather than the agent doc's stored revision, which is only advanced afterwards.
+// Records parked by a previous policy or predating the revision fields are retired on any ack.
+func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
+	const policyID = "policy1"
+	newAgent := func() *model.Agent {
+		return &model.Agent{
+			Id:                "agent-id",
+			PolicyID:          policyID,
+			PolicyRevisionIdx: 1,
+			Outputs: map[string]*model.PolicyOutput{
+				"default": {
+					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
+						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
+						{ID: "reassigned", PolicyID: "policy0", RevisionIdx: 9},
+						{ID: "legacy", SecretID: "secret-legacy"},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("ack for an intermediate revision keeps the key parked by a later revision", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"reassigned", "legacy"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":2")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "secret1")
+	})
+
+	t.Run("ack for the parking revision retires the key before the doc revision is advanced", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "default").Return(nil)
+		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "reassigned", "legacy"}).Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
+		ack := &AckT{bulk: bulker}
+
+		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":3")
+		require.NoError(t, err)
+
+		bulker.AssertExpectations(t)
+	})
+}
+
+func TestUpdateAPIKey(t *testing.T) {
+	errReadAPIKey := errors.New("api key not found")
+
+	tests := []struct {
+		name        string
+		outputName  string
+		apiKeyID    string
+		roles       json.RawMessage
+		readErr     error
+		agentActive bool
+		wantUpdate  bool
+		wantErr     error
+	}{
+		{
+			name:       "stale roles are removed from the API key",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:       "stale roles on a remote output are removed on the output cluster",
+			outputName: "remote-es",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:        "failed API key read succeeds when the agent is active",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: true,
+			wantErr:     nil,
+		},
+		{
+			name:        "failed API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:        "failed remote API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			outputName:  "remote-es",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:       "empty API key ID skips reading the key",
+			outputName: "remote-es",
+			apiKeyID:   "",
+			wantErr:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primaryBulker := ftesting.NewMockBulk()
+			keyBulker := primaryBulker
+			if tt.outputName != "" {
+				remoteBulker := ftesting.NewMockBulk()
+				primaryBulker.On("GetBulker", tt.outputName).Return(remoteBulker)
+				keyBulker = remoteBulker
+			}
+
+			if tt.apiKeyID != "" {
+				var meta *bulk.APIKeyMetadata
+				if tt.readErr == nil {
+					meta = &bulk.APIKeyMetadata{RoleDescriptors: tt.roles}
+				}
+				keyBulker.On("APIKeyRead", mock.Anything, tt.apiKeyID).Return(meta, tt.readErr)
+
+				if tt.wantUpdate {
+					keyBulker.On("APIKeyUpdate", mock.Anything, tt.apiKeyID).Return(nil)
+				}
+				if tt.readErr != nil {
+					source := []byte(`{"active":false}`)
+					if tt.agentActive {
+						source = []byte(`{"active":true}`)
+					}
+					primaryBulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+						Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-1", Source: source}}}, nil)
+				}
+			}
+
+			err := updateAPIKey(
+				t.Context(),
+				zerolog.Nop(),
+				primaryBulker,
+				"agent-1",
+				"policy-1",
+				1,
+				tt.apiKeyID,
+				"perm-hash",
+				nil,
+				tt.outputName,
+			)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			primaryBulker.AssertExpectations(t)
+			if keyBulker != primaryBulker {
+				keyBulker.AssertExpectations(t)
+			}
+		})
+	}
 }

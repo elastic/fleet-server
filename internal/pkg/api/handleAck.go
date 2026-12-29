@@ -39,6 +39,9 @@ const (
 	TypeUninstall = "UNINSTALL"
 )
 
+// ackResponseAction is the value of the action field in every AckResponse.
+const ackResponseAction = "acks"
+
 var (
 	ErrUpdatingInactiveAgent = errors.New("updating inactive agent")
 )
@@ -53,7 +56,7 @@ func (e *HTTPError) Error() string {
 
 func NewAckResponse(size int) AckResponse {
 	return AckResponse{
-		Action: "acks",
+		Action: ackResponseAction,
 		Errors: false,
 		Items:  make([]AckResponseItem, size),
 	}
@@ -72,8 +75,7 @@ func (a *AckResponse) SetResult(pos int, status int) {
 }
 
 func (a *AckResponse) SetError(pos int, err error) {
-	var esErr *es.ErrElastic
-	if errors.As(err, &esErr) {
+	if esErr, ok := errors.AsType[*es.ErrElastic](err); ok {
 		a.setMessage(pos, esErr.Status, esErr.Reason)
 	} else if errors.Is(err, bulk.ErrTooManyBulkDispatches) {
 		a.SetResult(pos, http.StatusTooManyRequests)
@@ -120,8 +122,7 @@ func (ack *AckT) processRequest(zlog zerolog.Logger, w http.ResponseWriter, r *h
 	span, _ := apm.StartSpan(r.Context(), "response", "write")
 	defer span.End()
 	if err != nil {
-		var herr *HTTPError
-		if errors.As(err, &herr) {
+		if herr, ok := errors.AsType[*HTTPError](err); ok {
 			w.WriteHeader(herr.Status)
 		} else {
 			// Non-HTTP error will be handled at higher level
@@ -216,7 +217,20 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	var policyAcks []string
 
 	var policyIdxs []int
-	var unenrollIdxs []int
+	// invalidateIdxs collects acks that invalidate the agent's API keys and
+	// deactivate it: terminal actions (MIGRATE, UNINSTALL) and UNENROLL acks from
+	// agents that don't support the remote UNINSTALL flow (legacy behavior).
+	// uninstallPendingIdxs collects UNENROLL acks from agents that do support it,
+	// which instead keep the agent's access key and move it into the
+	// pending-uninstall state so a follow-up UNINSTALL can still reach it, until a
+	// later UNINSTALL finally invalidates it. (The agent itself enforces which
+	// actions it accepts while awaiting uninstall; Fleet Server does not filter.)
+	var invalidateIdxs []int
+	var uninstallPendingIdxs []int
+	// uninstallAcked records whether an UNINSTALL ack drove the terminal
+	// invalidation, so uninstalled_at is written (distinguishing an uninstalled
+	// agent from a plain unenrolled one).
+	var uninstallAcked bool
 
 	res := NewAckResponse(len(events))
 
@@ -231,8 +245,7 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 	}
 
 	setError := func(pos int, err error) {
-		var esErr *es.ErrElastic
-		if errors.As(err, &esErr) {
+		if esErr, ok := errors.AsType[*es.ErrElastic](err); ok {
 			setResult(pos, esErr.Status)
 		} else if errors.Is(err, bulk.ErrTooManyBulkDispatches) {
 			setResult(pos, http.StatusTooManyRequests)
@@ -284,7 +297,16 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		action, ok := ack.cache.GetAction(event.ActionId)
 		if !ok {
 			// Find action by ID
-			actions, err := dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			var err error
+			action, err = dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			if errors.Is(err, dl.ErrNotFound) {
+				// Set 404 if action is not found. The agent can retry it later.
+				log.Error().Msg("no matching action")
+				setResult(n, http.StatusNotFound)
+				vSpan.End()
+				span.End()
+				continue
+			}
 			if err != nil {
 				log.Error().Err(err).Msg("find action")
 				setError(n, err)
@@ -292,16 +314,6 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 				span.End()
 				continue
 			}
-
-			// Set 404 if action is not found. The agent can retry it later.
-			if len(actions) == 0 {
-				log.Error().Msg("no matching action")
-				setResult(n, http.StatusNotFound)
-				vSpan.End()
-				span.End()
-				continue
-			}
-			action = actions[0]
 			ack.cache.SetAction(action)
 		}
 		vSpan.End()
@@ -311,15 +323,37 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		} else {
 			setResult(n, http.StatusOK)
 
-			// UNINSTALL is acked after the agent is effectively removed; like UNENROLL
-			// and MIGRATE it must invalidate the agent's API keys. Only queue it once
-			// the action result has been recorded (this else branch) and the agent did
-			// not report an error, so a failure to record the result does not revoke
-			// keys or mark the agent inactive. It runs after the ack event has been
-			// authenticated, so the agent's ack always succeeds; only subsequent
-			// requests are rejected, which is correct for an uninstalled agent.
-			if event.Error == nil && (action.Type == TypeUnenroll || action.Type == TypeMigrate || action.Type == TypeUninstall) {
-				unenrollIdxs = append(unenrollIdxs, n)
+			// Only act once the action result has been recorded (this else branch)
+			// and the agent did not report an error, so a failure to record the
+			// result does not revoke keys or change the agent's state. This runs
+			// after the ack event has been authenticated, so the agent's ack always
+			// succeeds; only subsequent requests are affected.
+			if event.Error == nil {
+				switch action.Type {
+				case TypeUnenroll:
+					// UNENROLL is the first step of the remote-uninstall flow, but
+					// only for agents that advertise UNINSTALL support (via the
+					// "uninstallable" flag in their local_metadata). For those we keep
+					// the agent's credentials and move it into the pending-uninstall
+					// state so it can still receive the follow-up UNINSTALL (and its
+					// CANCEL); it is finally invalidated when the UNINSTALL is acked.
+					//
+					// Agents that don't advertise support (older agents) keep the
+					// legacy behavior: their credentials are invalidated immediately
+					// on unenroll.
+					if agentSupportsUninstall(log, agent) {
+						uninstallPendingIdxs = append(uninstallPendingIdxs, n)
+					} else {
+						invalidateIdxs = append(invalidateIdxs, n)
+					}
+				case TypeMigrate, TypeUninstall:
+					// Terminal: the agent is effectively gone, so invalidate its API
+					// keys and mark it inactive.
+					invalidateIdxs = append(invalidateIdxs, n)
+					if action.Type == TypeUninstall {
+						uninstallAcked = true
+					}
+				}
 			}
 		}
 		span.End()
@@ -334,12 +368,25 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		}
 	}
 
-	// Process unenroll acks
-	if len(unenrollIdxs) > 0 {
-		if err := ack.handleUnenroll(ctx, zlog, agent); err != nil {
+	// Process terminal (MIGRATE/UNINSTALL) acks: invalidate keys and deactivate.
+	if len(invalidateIdxs) > 0 {
+		if err := ack.handleUnenroll(ctx, zlog, agent, uninstallAcked); err != nil {
 			zlog.Error().Err(err).Msg("handle unenroll event")
-			// Set errors for each unenroll event
-			for _, idx := range unenrollIdxs {
+			for _, idx := range invalidateIdxs {
+				setError(idx, err)
+			}
+		}
+	}
+
+	// Process UNENROLL acks: keep credentials, enter the pending-uninstall state.
+	// Skip this when the same batch also contained a terminal transition
+	// (MIGRATE/UNINSTALL): that takes precedence and already invalidated and
+	// deactivated the agent, so setting uninstall_pending here would leave an
+	// inactive agent incorrectly marked pending.
+	if len(uninstallPendingIdxs) > 0 && len(invalidateIdxs) == 0 {
+		if err := ack.handleUninstallPending(ctx, zlog, agent); err != nil {
+			zlog.Error().Err(err).Msg("handle unenroll event (pending uninstall)")
+			for _, idx := range uninstallPendingIdxs {
 				setError(idx, err)
 			}
 		}
@@ -374,10 +421,19 @@ func (ack *AckT) handleActionResult(ctx context.Context, zlog zerolog.Logger, ag
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
 	defer span.End()
 
+	// An UPGRADE ack that carries no error is a no-op when the stored upgrade_details already track
+	// this action: the result is recorded from the check-in upgrade_details once the outcome is known.
+	if action.Type == TypeUpgrade && checkinRecordsUpgradeResult(agent.UpgradeDetails, action.ActionID) {
+		if event, err := ev.AsUpgradeEvent(); err == nil && event.Error == nil {
+			zlog.Debug().Str(ecs.AgentID, agent.Agent.ID).Str(ecs.ActionID, action.Id).Msg("upgrade ack matches stored upgrade_details, no writes")
+			return nil
+		}
+	}
+
 	// Convert ack event to action result document
 	acr := eventToActionResult(agent.Id, action.Type, action.Namespaces, ev)
 
-	// Save action result document
+	// Save action result document.
 	if err := dl.CreateActionResult(ctx, ack.bulk, acr); err != nil {
 		zlog.Error().Err(err).Str(ecs.AgentID, agent.Agent.ID).Str(ecs.ActionID, action.Id).Msg("create action result")
 		return err
@@ -432,7 +488,7 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 
 		err := ack.updateAPIKey(ctx,
 			zlog,
-			agent.Id,
+			agent.Id, agent.PolicyID, currRev,
 			output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName)
 		if err != nil {
 			return err
@@ -452,22 +508,22 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 
 func (ack *AckT) updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
-	agentID string,
+	agentID, policyID string, revisionIdx int64,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
-	return updateAPIKey(ctx, zlog, ack.bulk, agentID, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
+	return updateAPIKey(ctx, zlog, ack.bulk, agentID, policyID, revisionIdx, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
 }
 
 func updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
-	bulk bulk.Bulk,
-	agentID string,
+	primaryBulk bulk.Bulk,
+	agentID, policyID string, revisionIdx int64,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
 	// use output bulker if exists
-	outBulk := bulk
+	outBulk := primaryBulk
 	if outputName != "" {
-		outputBulk := bulk.GetBulker(outputName)
+		outputBulk := primaryBulk.GetBulker(outputName)
 		if outputBulk != nil {
 			zlog.Debug().Str(ecs.PolicyOutputName, outputName).Msg("Using output bulker in updateAPIKey")
 			outBulk = outputBulk
@@ -476,7 +532,8 @@ func updateAPIKey(ctx context.Context,
 	if apiKeyID != "" {
 		res, err := outBulk.APIKeyRead(ctx, apiKeyID, true)
 		if err != nil {
-			if isAgentActive(ctx, zlog, outBulk, agentID) {
+			// Agent documents live on the primary cluster rather than the remote output cluster.
+			if isAgentActive(ctx, zlog, primaryBulk, agentID) {
 				zlog.Warn().
 					Err(err).
 					Str(LogAPIKeyID, apiKeyID).
@@ -516,13 +573,36 @@ func updateAPIKey(ctx context.Context,
 			}
 		}
 	}
-	// Process retirement records regardless of whether an active key is present.
-	// This handles entries that park records without a live replacement key — e.g.,
-	// an mOTLP→external OTLP transition where the output survives but the key is retired.
-	invalidateAPIKeys(ctx, zlog, bulk, toRetireAPIKeyIDs, apiKeyID)
-	deleteRetiredSecrets(ctx, zlog, bulk, toRetireAPIKeyIDs)
+
+	// remove API keys that are no longer being used by the agent
+	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
+	invalidateAPIKeys(ctx, zlog, primaryBulk, due, apiKeyID)
+	deleteRetiredSecrets(ctx, zlog, primaryBulk, due)
 
 	return nil
+}
+
+// dueRetirementRecords returns the records of [toRetireAPIKeyIDs] whose key may be retired now
+// that the agent has applied revisionIdx of policyID.
+//
+// A record is due when:
+//   - it was parked by that policy at revisionIdx or earlier, or
+//   - it was parked by another policy: callers only pass the policy the agent is assigned to,
+//     so the agent has since been reassigned and the policy it runs no longer carries the key, or
+//   - it predates the policy_id/revision_idx fields (both empty), in which case the previous
+//     behaviour of retiring on any policy change is kept.
+//
+// The policy_revision_idx stored on the agent doc must not be used for this check: check-in
+// writes are buffered and acks can arrive late, so it can lag behind what the agent runs.
+func dueRetirementRecords(toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, policyID string, revisionIdx int64) []model.ToRetireAPIKeyIdsItems {
+	due := make([]model.ToRetireAPIKeyIdsItems, 0, len(toRetireAPIKeyIDs))
+	for _, k := range toRetireAPIKeyIDs {
+		if k.PolicyID == policyID && k.RevisionIdx > revisionIdx {
+			continue
+		}
+		due = append(due, k)
+	}
+	return due
 }
 
 func (ack *AckT) updateAgentDoc(ctx context.Context,
@@ -543,7 +623,6 @@ func (ack *AckT) updateAgentDoc(ctx context.Context,
 		dl.FleetAgents,
 		agentID,
 		body,
-		bulk.WithRefresh(),
 		bulk.WithRetryOnConflict(3),
 	)
 
@@ -590,7 +669,14 @@ func (ack *AckT) invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, toR
 	invalidateAPIKeys(ctx, zlog, ack.bulk, toRetireAPIKeyIDs, skip)
 }
 
-func (ack *AckT) handleUnenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+// handleUnenroll performs the terminal invalidation shared by the legacy
+// UNENROLL ack (agents that don't support the remote-uninstall flow), MIGRATE,
+// and the final UNINSTALL ack: it invalidates all of the agent's API keys
+// (access and output), deletes their secrets, marks the agent inactive, and
+// stamps unenrolled_at (always paired with active: false). An UNINSTALL ack
+// additionally records uninstalled_at to distinguish an uninstalled agent from
+// a plain unenrolled one.
+func (ack *AckT) handleUnenroll(ctx context.Context, zlog zerolog.Logger, agent *model.Agent, uninstalled bool) error {
 	span, ctx := apm.StartSpan(ctx, "ackUnenroll", "process")
 	defer span.End()
 
@@ -609,11 +695,23 @@ func (ack *AckT) handleUnenroll(ctx context.Context, zlog zerolog.Logger, agent 
 	}
 	deleteRetiredSecrets(ctx, zlog, ack.bulk, allSecretItems)
 
+	// unenrolled_at is always stamped here, paired with active: false. The
+	// pending-uninstall step keeps the agent active and deliberately does not set
+	// unenrolled_at, so this terminal ack (legacy UNENROLL, MIGRATE, or the final
+	// UNINSTALL) is the only place it is written.
 	now := time.Now().UTC().Format(time.RFC3339)
 	doc := bulk.UpdateFields{
-		dl.FieldActive:       false,
-		dl.FieldUnenrolledAt: now,
-		dl.FieldUpdatedAt:    now,
+		dl.FieldActive:                false,
+		dl.FieldUnenrolledAt:          now,
+		dl.FieldUpdatedAt:             now,
+		dl.FieldUninstallPending:      false, // terminal: clear any pending-uninstall state
+		dl.FieldUninstallPendingSince: nil,   // paired with uninstall_pending; cleared with it
+	}
+	if uninstalled {
+		// UNINSTALL ack: additionally record the uninstall completion.
+		// uninstalled_at (server time) distinguishes an uninstalled agent from a
+		// plain unenrolled one.
+		doc[dl.FieldUninstalledAt] = now
 	}
 
 	body, err := doc.Marshal()
@@ -625,7 +723,126 @@ func (ack *AckT) handleUnenroll(ctx context.Context, zlog zerolog.Logger, agent 
 		return fmt.Errorf("handleUnenroll update: %w", err)
 	}
 
-	zlog.Info().Msg("ack unenroll")
+	if uninstalled {
+		zlog.Info().Msg("ack uninstall")
+	} else {
+		zlog.Info().Msg("ack unenroll")
+	}
+	return nil
+}
+
+// agentSupportsUninstall reports whether the agent advertises support for the
+// Fleet remote UNINSTALL action. The agent reports this through the
+// "uninstallable" flag in the elastic.agent section of its local_metadata (the
+// same place "upgradeable" lives). Fleet Server stores local_metadata as an
+// opaque blob, so it is parsed here on demand.
+//
+// Older agents that predate the UNINSTALL action omit the flag, so this returns
+// false for them and the caller falls back to the legacy unenroll behavior
+// (invalidate credentials immediately).
+func agentSupportsUninstall(zlog zerolog.Logger, agent *model.Agent) bool {
+	if len(agent.LocalMetadata) == 0 {
+		return false
+	}
+
+	var meta struct {
+		Elastic struct {
+			Agent struct {
+				Uninstallable bool `json:"uninstallable"`
+			} `json:"agent"`
+		} `json:"elastic"`
+	}
+	if err := json.Unmarshal(agent.LocalMetadata, &meta); err != nil {
+		zlog.Warn().Err(err).Msg("failed to parse local_metadata for uninstall support; assuming legacy unenroll behavior")
+		return false
+	}
+
+	return meta.Elastic.Agent.Uninstallable
+}
+
+// handleUninstallPending processes a UNENROLL ack for the remote-uninstall flow.
+// Unlike handleUnenroll it keeps the agent active and keeps its access API key
+// valid, so the agent can keep checking in and still receive the follow-up
+// UNINSTALL action (and its grace-period CANCEL). The agent itself enforces that
+// it only acts on UNINSTALL/CANCEL/REQUEST_DIAGNOSTICS while awaiting uninstall;
+// Fleet Server does not filter actions by this state. It does, however,
+// invalidate the agent's output API keys (for example Elasticsearch) so the
+// unenrolled agent immediately stops shipping data. The access key and the
+// agent's active state are removed when the UNINSTALL is acked (handleUnenroll).
+func (ack *AckT) handleUninstallPending(ctx context.Context, zlog zerolog.Logger, agent *model.Agent) error {
+	span, ctx := apm.StartSpan(ctx, "ackUninstallPending", "process")
+	defer span.End()
+
+	// Invalidate the output API keys (but not the access key) so the agent stops
+	// shipping data to its outputs once it has been unenrolled.
+	outputKeys := agent.OutputAPIKeyIDs()
+	if len(outputKeys) > 0 {
+		zlog.Info().Any("fleet.policy.apiKeyIDsToRetire", outputKeys).Msg("handleUninstallPending invalidate output API keys")
+		ack.invalidateAPIKeys(ctx, zlog, outputKeys, "")
+	}
+
+	// Delete the secrets backing the output API keys: the retired ones (carried
+	// in outputKeys via SecretID) and the current in-use ones (secret ID embedded
+	// in output.APIKey as a reference string). This reads output.APIKey, so it
+	// must run before the key fields are cleared below.
+	secretItems := make([]model.ToRetireAPIKeyIdsItems, 0, len(outputKeys)+len(agent.Outputs))
+	secretItems = append(secretItems, outputKeys...)
+	for _, output := range agent.Outputs {
+		if secretID, ok := secret.ParseSecretReference(output.APIKey); ok {
+			secretItems = append(secretItems, model.ToRetireAPIKeyIdsItems{SecretID: secretID})
+		}
+	}
+	deleteRetiredSecrets(ctx, zlog, ack.bulk, secretItems)
+
+	// Clear the (now-invalidated) output key fields on the agent document so that,
+	// when the agent re-enrolls, policy preparation regenerates fresh keys instead
+	// of reusing a revoked key or a deleted secret reference. Doing this here (on
+	// the unenroll ack) rather than on re-enrollment keeps the consequences of the
+	// unenroll with the unenroll. PermissionsHash is deliberately kept: the
+	// check-in missing-key recovery guard uses "APIKey empty but PermissionsHash
+	// set" to force a policy resend that regenerates the key; ToRetire bookkeeping
+	// is also preserved for cleanup.
+	for _, output := range agent.Outputs {
+		output.APIKey = ""
+		output.APIKeyID = ""
+	}
+
+	// Enter the pending-uninstall state: keep the agent active so it can receive
+	// the follow-up UNINSTALL, and set the additive uninstall_pending flag.
+	// Deliberately do NOT set unenrolled_at here. unenrolled_at is only ever
+	// written together with active: false (the terminal UNINSTALL / legacy
+	// unenroll path), because many consumers treat a set unenrolled_at as meaning
+	// the agent is inactive. A pending-uninstall agent stays active, so it must
+	// not carry unenrolled_at.
+	now := time.Now().UTC().Format(time.RFC3339)
+	doc := bulk.UpdateFields{
+		dl.FieldUninstallPending: true,
+		dl.FieldUpdatedAt:        now,
+	}
+	// Only stamp uninstall_pending_since when the agent first enters the state, so
+	// the timestamp records when it became pending rather than the latest
+	// acknowledgement. A redelivered or retried UNENROLL ack still authenticates
+	// (the access key is retained) and reaches this handler again — a duplicate
+	// action result is treated as success — so without this guard it would
+	// overwrite the original time. The agent is loaded via a refreshed GET on each
+	// ack, so on a sequential retry UninstallPending is already true here.
+	if !agent.UninstallPending {
+		doc[dl.FieldUninstallPendingSince] = now
+	}
+	if len(agent.Outputs) > 0 {
+		doc[dl.FieldOutputs] = agent.Outputs
+	}
+
+	body, err := doc.Marshal()
+	if err != nil {
+		return fmt.Errorf("handleUninstallPending marshal: %w", err)
+	}
+
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+		return fmt.Errorf("handleUninstallPending update: %w", err)
+	}
+
+	zlog.Info().Msg("ack unenroll: agent entered pending-uninstall state, output keys invalidated, access key kept")
 	return nil
 }
 
@@ -664,7 +881,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 		return fmt.Errorf("handleUpgrade marshal: %w", err)
 	}
 
-	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUpgrade update: %w", err)
 	}
 

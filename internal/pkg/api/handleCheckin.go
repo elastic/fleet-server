@@ -481,7 +481,8 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 
 	// Handle upgrade details for agents using the new 8.11 upgrade details field of the checkin.
 	// Older agents will communicate any issues with upgrades via the Ack endpoint.
-	if err := ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver); err != nil {
+	ver, err = ct.processUpgradeDetails(r.Context(), agent, req.UpgradeDetails, ver)
+	if err != nil {
 		return fmt.Errorf("failed to update upgrade_details: %w", err)
 	}
 
@@ -540,17 +541,27 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 		}
 	}
 
-	// Subscribe to policy manager for changes on PolicyId > policyRev
-	sub, err := ct.pm.Subscribe(agent.Id, agent.PolicyID, revID)
-	if err != nil {
-		return fmt.Errorf("subscribe policy monitor: %w", err)
-	}
-	defer func() {
-		err := ct.pm.Unsubscribe(sub)
+	// Subscribe to policy manager for changes on PolicyId > policyRev.
+	//
+	// A pending-uninstall agent has been unenrolled and will not apply a policy
+	// change, so skip the subscription entirely for it: subscribing would consume
+	// a shared policy rollout rate-limit token and clone a policy that is never
+	// used, which at scale could delay policy updates for enrolled agents.
+	// policyCh stays nil, disabling the policy select case for these agents.
+	var policyCh <-chan *policy.ParsedPolicy
+	if !agent.UninstallPending {
+		sub, err := ct.pm.Subscribe(agent.Id, agent.PolicyID, revID)
 		if err != nil {
-			zlog.Error().Err(err).Str(ecs.PolicyID, agent.PolicyID).Msg("unable to unsubscribe from policy")
+			return fmt.Errorf("subscribe policy monitor: %w", err)
 		}
-	}()
+		defer func() {
+			err := ct.pm.Unsubscribe(sub)
+			if err != nil {
+				zlog.Error().Err(err).Str(ecs.PolicyID, agent.PolicyID).Msg("unable to unsubscribe from policy")
+			}
+		}()
+		policyCh = sub.Output()
+	}
 
 	// Update check-in timestamp on timeout
 	tick := time.NewTicker(ct.cfg.Timeouts.CheckinTimestamp)
@@ -618,7 +629,9 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 				acs, ackToken = convertActions(zlog, agent.Id, acdocs)
 				actions = append(actions, acs...)
 				break LOOP
-			case policy := <-sub.Output():
+			// policyCh is nil for pending-uninstall agents (no subscription), so
+			// this case never fires for them and policy changes are not delivered.
+			case policy := <-policyCh:
 				actionResp, update, err := processPolicy(ctx, zlog, ct.bulker, agent, policy, ct.cfg.Features.EvaluateConditions.AgentID, ct.outputSecretCandidateCollector)
 				if err != nil {
 					span.End()
@@ -661,17 +674,17 @@ func (ct *CheckinT) ProcessRequest(zlog zerolog.Logger, w http.ResponseWriter, r
 func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, agent *model.Agent, details *UpgradeDetails) (*model.Action, error) {
 	action, ok := ct.cache.GetAction(details.ActionId)
 	if !ok {
-		actions, err := dl.FindAction(vCtx, ct.bulker, details.ActionId)
-		if err != nil {
-			vSpan.End()
-			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
-		}
-		if len(actions) == 0 {
+		var err error
+		action, err = dl.FindAction(vCtx, ct.bulker, details.ActionId)
+		if errors.Is(err, dl.ErrNotFound) {
 			vSpan.End()
 			zerolog.Ctx(vCtx).Warn().Msgf("upgrade_details no action for id %q found (agent id %q)", details.ActionId, agent.Agent.ID)
 			return nil, nil
 		}
-		action = actions[0]
+		if err != nil {
+			vSpan.End()
+			return nil, fmt.Errorf("unable to find upgrade_details action: %w", err)
+		}
 		ct.cache.SetAction(action)
 	}
 	vSpan.End()
@@ -690,14 +703,20 @@ func (ct *CheckinT) verifyActionExists(vCtx context.Context, vSpan *apm.Span, ag
 // When the checkin upgrade_details is non-nil, the details are validated: action_id is checked and
 // upgrade_details.metadata is validated based on upgrade_details.state, then the agent doc is updated.
 // ver is the agent's new version string if it differs from the stored version, or empty if unchanged.
-func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) error {
+//
+// It returns the version to save for the agent: ver, or empty when the upgrade result could not be
+// recorded and the version change is the only sign that the upgrade completed. Keeping the stored
+// version lets the next check-in see the change again and retry.
+func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails, ver string) (string, error) {
 	if details == nil {
-		err := ct.markUpgradeComplete(ctx, agent, ver)
-		if err != nil {
-			return err
-		}
-		return nil
+		return ct.markUpgradeComplete(ctx, agent, ver)
 	}
+	return ver, ct.storeUpgradeDetails(ctx, agent, details)
+}
+
+// storeUpgradeDetails validates the check-in upgrade_details, records the upgrade result when the
+// upgrade ended, and stores the details on the agent document.
+func (ct *CheckinT) storeUpgradeDetails(ctx context.Context, agent *model.Agent, details *UpgradeDetails) error {
 	// update docs with in progress details
 	vSpan, vCtx := apm.StartSpan(ctx, "Check update action", "validate")
 
@@ -730,6 +749,10 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 
 	// validate metadata with state
 	vSpan, _ = apm.StartSpan(ctx, "validateUpgradeMetadata", "validate")
+	var (
+		terminal bool           // the upgrade ended in a failure (UPG_FAILED) or was rolled back (UPG_ROLLBACK)
+		outcome  upgradeOutcome // how it ended, recorded on the action result when terminal
+	)
 	switch details.State {
 	case UpgradeDetailsStateUPGDOWNLOADING:
 		if details.Metadata == nil {
@@ -759,11 +782,33 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 			vSpan.End()
 			return fmt.Errorf("%w: %s metadata contains empty error_msg attribute", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED)
 		}
+		// A download failure that can still be retried is not an outcome yet: the agent is retrying
+		// the download. Store it as such, so the stored upgrade shows as progressed, and let a later
+		// check-in record the final failure.
+		if !upgradeFailureIsFinal(details.Metadata, time.Now()) {
+			retrying, err := details.Metadata.AsUpgradeMetadataDownloading()
+			if err == nil {
+				retrying.RetryErrorMsg = &meta.ErrorMsg
+				err = details.Metadata.FromUpgradeMetadataDownloading(retrying)
+			}
+			if err != nil {
+				vSpan.End()
+				return fmt.Errorf("%w %s: unable to repack metadata: %w", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED, err)
+			}
+			details.State = UpgradeDetailsStateUPGDOWNLOADING
+			break
+		}
 		// Repack metadata in failed case as the agent may send UPG_DOWNLOADING attributes.
 		if err = details.Metadata.FromUpgradeMetadataFailed(meta); err != nil {
 			vSpan.End()
 			return fmt.Errorf("%w %s: unable to repack metadata: %w", ErrInvalidUpgradeMetadata, UpgradeDetailsStateUPGFAILED, err)
 		}
+		terminal = true
+		outcome = upgradeOutcome{errMsg: meta.ErrorMsg}
+	case UpgradeDetailsStateUPGROLLBACK:
+		// UPG_ROLLBACK carries no error_msg; the reason is in the metadata (e.g. "watch failed").
+		terminal = true
+		outcome = upgradeOutcome{errMsg: rollbackError(details.Metadata), rollback: true}
 	case UpgradeDetailsStateUPGSCHEDULED:
 		if details.Metadata == nil {
 			vSpan.End()
@@ -786,6 +831,24 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	doc := bulk.UpdateFields{
 		dl.FieldUpgradeDetails: details,
 	}
+	var resultErr error
+	if terminal {
+		// upgrade_started_at is cleared only once the result exists, so a stored terminal state
+		// whose upgrade_started_at is still set has no result yet. The agent keeps reporting the
+		// terminal state on later check-ins, which must not create the result again once settled.
+		// A set upgrade_started_at can also belong to a later upgrade that was scheduled while the
+		// agent still reports this one: creating the (existing) result again is harmless, and the
+		// timestamp is kept.
+		settled := agent.UpgradeDetails != nil && agent.UpgradeDetails.ActionID == details.ActionId &&
+			agent.UpgradeDetails.State == string(details.State) && agent.UpgradeStartedAt == ""
+		var action *model.Action
+		if details.ActionId != "" && !settled {
+			action, resultErr = ct.createUpgradeResult(ctx, agent, details.ActionId, outcome)
+		}
+		if resultErr == nil && upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
+			doc[dl.FieldUpgradeStartedAt] = nil
+		}
+	}
 	if agent.UpgradeAttempts != nil && details.State == UpgradeDetailsStateUPGWATCHING {
 		doc[dl.FieldUpgradeAttempts] = nil
 	}
@@ -794,13 +857,21 @@ func (ct *CheckinT) processUpgradeDetails(ctx context.Context, agent *model.Agen
 	if err != nil {
 		return err
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	// The terminal details are stored even if the result could not be created, so that a later
+	// check-in without upgrade_details cannot mistake the upgrade for a successful one. A failed
+	// result does not fail the check-in (the agent must still report its health and receive
+	// actions): it is logged, and retried by the next check-in that reports the terminal state or
+	// omits upgrade_details, as upgrade_started_at is still set.
+	if resultErr != nil {
+		zerolog.Ctx(ctx).Error().Err(resultErr).Str(ecs.ActionID, details.ActionId).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
+	}
+	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
-func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) error {
+func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent, ver string) (string, error) {
 	// NOP: no upgrade in progress and no stored upgrade state to clear.
 	if agent.UpgradeDetails == nil && agent.UpgradeStartedAt == "" {
-		return nil
+		return ver, nil
 	}
 	// NOP: upgrade was dispatched (upgrade_started_at is set) but the agent has not yet changed
 	// version and has sent no upgrade_details — it has not yet received or completed the upgrade
@@ -818,7 +889,7 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 			t, err = time.Parse(time.RFC3339Nano, agent.UpgradeStartedAt)
 		}
 		if err != nil || time.Since(t) < ct.stalenessThreshold() {
-			return nil
+			return ver, nil
 		}
 		// Stale: clear upgrade_started_at without setting upgraded_at (outcome unknown).
 		span, ctx := apm.StartSpan(ctx, "Clear stale upgrade", "update")
@@ -830,25 +901,46 @@ func (ct *CheckinT) markUpgradeComplete(ctx context.Context, agent *model.Agent,
 		}
 		body, err := doc.Marshal()
 		if err != nil {
-			return err
+			return ver, err
 		}
-		return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+		return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 	}
 	span, ctx := apm.StartSpan(ctx, "Mark update complete", "update")
 	span.Context.SetLabel("agent_id", agent.Agent.ID)
 	defer span.End()
+	// A stored upgrade_details.action_id means the ack was (or will be) a no-op, so the result is
+	// recorded here once the outcome of the stored upgrade is known.
+	var action *model.Action
+	if ud := agent.UpgradeDetails; ud != nil && ud.ActionID != "" {
+		if outcome, ok := noDetailsOutcome(agent, ver); ok {
+			var err error
+			action, err = ct.createUpgradeResult(ctx, agent, ud.ActionID, outcome)
+			if err != nil {
+				// Do not fail the check-in (the agent must still report its health and receive
+				// actions), and keep the stored upgrade_details so the next check-in tries again.
+				zerolog.Ctx(ctx).Error().Err(err).Str(ecs.ActionID, ud.ActionID).Str(ecs.AgentID, agent.Agent.ID).Msg("unable to record the upgrade result, retrying on a later check-in")
+				if versionIsOnlyEvidence(ud, ver) {
+					// Do not save the new version: the next check-in must still see the change.
+					return "", nil
+				}
+				return ver, nil
+			}
+		}
+	}
 	// Checkin had no upgrade_details but agent either had stored details (normal upgrade path) or
 	// changed version without intermediate details (fast upgrade race). Treat as successful upgrade.
-	doc := bulk.UpdateFields{
-		dl.FieldUpgradeDetails:   nil,
-		dl.FieldUpgradeStartedAt: nil,
-		dl.FieldUpgradedAt:       time.Now().UTC().Format(time.RFC3339),
+	doc := bulk.UpdateFields{dl.FieldUpgradeDetails: nil}
+	// A later upgrade scheduled while the agent still reported the completed one owns
+	// upgrade_started_at, and must keep showing as updating.
+	if upgradeStartedAtBelongsTo(agent.UpgradeStartedAt, action) {
+		doc[dl.FieldUpgradeStartedAt] = nil
+		doc[dl.FieldUpgradedAt] = time.Now().UTC().Format(time.RFC3339)
 	}
 	body, err := doc.Marshal()
 	if err != nil {
-		return err
+		return ver, err
 	}
-	return ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3))
+	return ver, ct.bulker.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3))
 }
 
 // stalenessThreshold returns the age beyond which an upgrade_started_at value with no associated
@@ -1010,6 +1102,12 @@ func (ct *CheckinT) fetchAgentPendingActions(ctx context.Context, seqno sqn.SeqN
 // The source of this list are documents from the fleet actions index.
 // The POLICY_CHANGE action that the agent receives are generated by the fleet-server when it detects a different policy in processRequest()
 // The UPDATE_TAGS, FORCE_UNENROLL actions are UI only actions, should not be delivered to agents
+//
+// Note: Fleet Server does not filter actions based on the agent's
+// pending-uninstall state. The agent is the authoritative source of its own
+// state: it rejects an UNINSTALL unless it has been unenrolled, and while it is
+// awaiting an uninstall it only acts on UNINSTALL/CANCEL/REQUEST_DIAGNOSTICS and
+// rejects everything else.
 func filterActions(zlog zerolog.Logger, agentID string, actions []model.Action) []model.Action {
 	resp := make([]model.Action, 0, len(actions))
 	for _, action := range actions {
@@ -1390,19 +1488,20 @@ func getAgentAndVerifyAPIKeyID(ctx context.Context, bulker bulk.Bulk, agentID st
 	span, ctx := apm.StartSpan(ctx, "getAgentAndVerifyAPIKeyID", "read")
 	defer span.End()
 	agent, err := dl.GetAgent(ctx, bulker, agentID)
+	if errors.Is(err, dl.ErrNotFound) {
+		// Return ErrAgentIdentity (403) instead of 404 so an authenticated
+		// agent cannot enumerate whether another agent ID exists.
+		return nil, fmt.Errorf("agent not found: %w", ErrAgentIdentity)
+	}
 	if err != nil {
-		if errors.Is(err, dl.ErrNotFound) {
-			err = ErrAgentNotFound
-		} else {
-			err = fmt.Errorf("GetAgent: %w", err)
-		}
+		return nil, fmt.Errorf("GetAgent: %w", err)
 	}
 
 	if agent.AccessAPIKeyID != apiKeyID {
-		err = fmt.Errorf("invalid API Key ID %w", ErrAgentIdentity)
+		return nil, fmt.Errorf("invalid API Key ID %w", ErrAgentIdentity)
 	}
 
-	return &agent, err
+	return &agent, nil
 }
 
 func findAgentByAPIKeyID(ctx context.Context, bulker bulk.Bulk, id string) (*model.Agent, error) {
@@ -1439,8 +1538,8 @@ func parseMeta(zlog zerolog.Logger, agent *model.Agent, req *CheckinRequest) ([]
 		return nil, fmt.Errorf("parseMeta request: %w", err)
 	}
 
-	// If empty, don't step on existing data
-	if reqLocalMeta == nil {
+	// If empty (nil, {}), don't step on existing data
+	if m, ok := reqLocalMeta.(map[string]any); reqLocalMeta == nil || (ok && len(m) == 0) {
 		return nil, nil
 	}
 
@@ -1681,11 +1780,15 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 
 	// Update API keys if the policy has changed, or if the revision differs.
 	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
+		// Retirement is gated on the revision the agent reports it is running, not on
+		// revisionIDX (which may have been reset to RevisionForce above) nor on the
+		// agent doc's policy_revision_idx (which lags behind buffered check-in writes).
+		reportedRev := *req.PolicyRevisionIdx
 		for outputName, output := range agent.Outputs {
 			if output.APIKeyID == "" && len(output.ToRetireAPIKeyIds) == 0 {
 				continue
 			}
-			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
+			if err := updateAPIKey(ctx, zlog, ct.bulker, agent.Id, policyID, reportedRev, output.APIKeyID, output.PermissionsHash, output.ToRetireAPIKeyIds, outputName); err != nil {
 				// Only returns ErrUpdatingInactiveAgent
 				return 0, nil, err
 			}

@@ -24,7 +24,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 
-	"github.com/elastic/elastic-agent-libs/redact"
+	"github.com/elastic/beats/v7/pkg/redact"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
@@ -42,8 +42,10 @@ const (
 	healthStatusRecoverableError = "StatusRecoverableError"
 	serverCapabilities           = uint64(protobufs.ServerCapabilities_ServerCapabilities_AcceptsStatus |
 		protobufs.ServerCapabilities_ServerCapabilities_AcceptsEffectiveConfig)
-	tagsKey    = "tags"
-	reenrolled = "reenrolled"
+	tagsKey             = "tags"
+	reenrolled          = "reenrolled"
+	contentTypeHeader   = "Content-Type"
+	protobufContentType = "application/x-protobuf"
 )
 
 type OpAMPT struct {
@@ -96,7 +98,7 @@ func (oa *OpAMPT) Init() error {
 						Accept:         false,
 						HTTPStatusCode: http.StatusTooManyRequests,
 						HTTPResponseHeader: map[string]string{
-							"Content-Type": "application/x-protobuf",
+							contentTypeHeader: protobufContentType,
 						},
 					}
 				}
@@ -106,7 +108,7 @@ func (oa *OpAMPT) Init() error {
 						Accept:         false,
 						HTTPStatusCode: http.StatusUnauthorized,
 						HTTPResponseHeader: map[string]string{
-							"Content-Type": "application/x-protobuf",
+							contentTypeHeader: protobufContentType,
 						},
 					}
 				}
@@ -208,8 +210,13 @@ func (oa *OpAMPT) handleMessage(zlog zerolog.Logger, apiKey *apikey.APIKey) func
 		}
 
 		sendCapabilities := false
+		reportFullState := false
 		if !agentFound || enrollRequest {
 			sendCapabilities = true
+			// A new or replaced agent has no state on this connection yet, so ask for a full report
+			// once. Doing it on every response makes an OpAMP client skip its polling interval and
+			// check in back to back.
+			reportFullState = true
 			// record the audit_unenrolled_reason if the agent exists
 			// the reason is used to determine if we need to update the existing agent
 			auditReason := ""
@@ -236,6 +243,20 @@ func (oa *OpAMPT) handleMessage(zlog zerolog.Logger, apiKey *apikey.APIKey) func
 				sendCapabilities = true
 			}
 			if message.SequenceNum != uint64(agent.SequenceNum)+1 { //nolint:gosec // agent seq num will not be negative
+				// agent.SequenceNum is read from ES, but updateAgent only stages the new value in the
+				// checkin bulker, which flushes on an interval (10s by default). If the agent sends
+				// another message before that flush, we read a stale value here and this check can
+				// report drift that did not happen. The flag then makes the client skip its polling
+				// interval and send again immediately, which can repeat until the flush lands
+				// (see #8187).
+				//
+				// Checking the bulker's pending queue would not help: the next message may be handled
+				// by a different Fleet Server instance.
+				//
+				// This branch has two possible causes that we cannot tell apart here: a genuine gap
+				// (a message the server never stored, so the agent's full state is worth requesting),
+				// or the stale read described above (nothing was missed, so the flag is redundant).
+				reportFullState = true
 				zlog.Debug().
 					Int64("stored_sequence", agent.SequenceNum).
 					Uint64("sequence_num", message.SequenceNum).
@@ -253,7 +274,9 @@ func (oa *OpAMPT) handleMessage(zlog zerolog.Logger, apiKey *apikey.APIKey) func
 			return response
 		}
 
-		response.Flags = uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
+		if reportFullState {
+			response.Flags = uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
+		}
 		if sendCapabilities {
 			response.Capabilities = serverCapabilities
 		}
@@ -382,7 +405,7 @@ func (oa *OpAMPT) enrollAgent(ctx context.Context, zlog zerolog.Logger, uid uuid
 	}
 
 	agent := model.Agent{
-		ESDocument: model.ESDocument{Id: instanceUID},
+		Id:         instanceUID,
 		Active:     true,
 		EnrolledAt: now.UTC().Format(time.RFC3339),
 		PolicyID:   rec.PolicyID,

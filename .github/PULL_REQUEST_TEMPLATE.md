@@ -23,6 +23,15 @@ Please label this PR with one of the following labels, depending on the scope of
 Explain here how this PR will be tested by the reviewer if anything special is needed for manual testing: commands, dependencies, steps, etc.
 -->
 
+## Generative AI disclosure
+
+<!-- Mandatory
+See AI.md. You are the author of this change and must be able to explain every line of it.
+-->
+
+- [ ] No generative AI tool was used to create this contribution.
+- [ ] A generative AI tool was used. Tool(s), model(s), and how they were used:
+
 ## Design Checklist
 
 <!-- Mandatory
@@ -48,7 +57,10 @@ This checklist is to help creators of PRs to find parts which might not be direc
 
 ## Related issues
 
-<!-- Recommended
+<!-- Mandatory for contributors outside Elastic
+Link an issue labeled `help wanted` or `good first issue`, or one where a maintainer agreed to the approach.
+Pull requests without one may be closed without review. See CONTRIBUTING.md.
+
 Link related issues below. Insert the issue link or reference after the word "Closes" if merging this should automatically close it.
 
 - Closes #123

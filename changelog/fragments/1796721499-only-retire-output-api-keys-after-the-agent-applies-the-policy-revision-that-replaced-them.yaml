@@ -1,0 +1,10 @@
+kind: bug-fix
+component: fleet-server
+
+summary: Only retire output API keys after the agent applies the policy revision that replaced them
+
+description: |
+  Fleet Server now records the policy revision that replaced an output API key, and only invalidates the key once the agent reports or acknowledges that revision.
+  Previously, a late or intermediate check-in or acknowledgement could invalidate a key the agent was still using, because the revision stored on the agent document can lag behind the one the agent runs.
+
+issue: https://github.com/elastic/fleet-server/issues/8411

@@ -30,8 +30,8 @@ const defaultFlushInterval = 10 * time.Second
 //go:embed deleteAuditFieldsOnCheckin.painless
 var deleteAuditAttributesScript string
 
-//go:embed checkinWithEffectiveConfig.painless
-var checkinWithEffectiveConfigScript string
+//go:embed checkinReplaceObjects.painless
+var checkinReplaceObjectsScript string
 
 type optionsT struct {
 	flushInterval time.Duration
@@ -300,7 +300,6 @@ func (bc *Bulk) flush(ctx context.Context) error {
 	nowTimestamp := start.UTC().Format(time.RFC3339)
 
 	var err error
-	var needRefresh bool
 	for id, pendingData := range pending {
 		var body []byte
 		if pendingData.extra == nil {
@@ -317,9 +316,6 @@ func (bc *Bulk) flush(ctx context.Context) error {
 				simpleCache[pendingData] = body
 			}
 		} else if pendingData.extra.deleteAudit {
-			if pendingData.extra.seqNo.IsSet() {
-				needRefresh = true
-			}
 			// Use a script instead of a partial doc to update if attributes need to be removed
 			params, err := encodeParams(nowTimestamp, pendingData)
 			if err != nil {
@@ -337,17 +333,11 @@ func (bc *Bulk) flush(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("could not marshal script action: %w", err)
 			}
-		} else if pendingData.extra.effectiveConfig != nil {
-			// effective_config is a nested JSON object. ES's {"doc": ...} partial
-			// update recursively merges objects, so keys removed from the config
-			// (e.g. deleted pipelines) would persist. For example, if the stored
-			// config has pipelines {traces, metrics} and the collector reports
-			// only {traces}, the merge would keep metrics when it should be
-			// removed. A script avoids this by assigning directly to
-			// ctx._source, fully replacing the field.
-			if pendingData.extra.seqNo.IsSet() {
-				needRefresh = true
-			}
+		} else if pendingData.extra.effectiveConfig != nil || pendingData.extra.meta != nil {
+			// effective_config and local_metadata are nested JSON objects. ES's {"doc": ...} partial
+			// update recursively merges objects, so keys removed by the agent (e.g. deleted pipelines,
+			// or a metadata key unknown to a downgraded agent) would persist. A script avoids this by
+			// assigning directly to ctx._source, fully replacing the field.
 			params, err := encodeParams(nowTimestamp, pendingData)
 			if err != nil {
 				return fmt.Errorf("unable to parse checkin details as params: %w", err)
@@ -355,7 +345,7 @@ func (bc *Bulk) flush(ctx context.Context) error {
 			action := &estypes.UpdateAction{
 				Script: &estypes.Script{
 					Lang:    &scriptlanguage.Painless,
-					Source:  &checkinWithEffectiveConfigScript,
+					Source:  &checkinReplaceObjectsScript,
 					Options: map[string]string{},
 					Params:  params,
 				},
@@ -365,9 +355,6 @@ func (bc *Bulk) flush(ctx context.Context) error {
 				return fmt.Errorf("could not marshal script action: %w", err)
 			}
 		} else {
-			if pendingData.extra.seqNo.IsSet() {
-				needRefresh = true
-			}
 			body, err = toUpdateBody(nowTimestamp, pendingData)
 			if err != nil {
 				return err
@@ -381,18 +368,12 @@ func (bc *Bulk) flush(ctx context.Context) error {
 		})
 	}
 
-	var opts []bulk.Opt
-	if needRefresh {
-		opts = append(opts, bulk.WithRefresh())
-	}
-
-	items, err := bc.bulker.MUpdate(ctx, updates, opts...)
+	items, err := bc.bulker.MUpdate(ctx, updates)
 
 	zerolog.Ctx(ctx).Trace().
 		Err(err).
 		Dur("rtt", time.Since(start)).
 		Int("cnt", len(updates)).
-		Bool("refresh", needRefresh).
 		Msg("Flush updates")
 
 	logCheckinBulkErrors(zerolog.Ctx(ctx), items)
@@ -514,6 +495,10 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 		isSet       json.RawMessage
 		seqNo       json.RawMessage
 
+		// upgrade.rollbacks attributes
+		rollbacksSet json.RawMessage
+		rollbacks    json.RawMessage
+
 		// OpAMP-specific attributes
 		opampSequenceNum     json.RawMessage
 		opampHealth          json.RawMessage
@@ -544,6 +529,11 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 	Err = errors.Join(Err, err)
 	seqNo, err = json.Marshal(data.extra.seqNo)
 	Err = errors.Join(Err, err)
+	// availableRollbacks can be the JSON null, which must still be written, so the script needs a separate flag.
+	rollbacksSet, err = json.Marshal(data.extra.availableRollbacks != nil)
+	Err = errors.Join(Err, err)
+	rollbacks = data.extra.availableRollbacks
+	// For the fields below, a nil value means "not set" and the script skips it.
 	if data.extra.meta != nil {
 		meta = data.extra.meta
 	}
@@ -576,6 +566,8 @@ func encodeParams(now string, data pendingT) (map[string]json.RawMessage, error)
 		"Components":           components,
 		"SeqNoSet":             isSet,
 		"SeqNo":                seqNo,
+		"RollbacksSet":         rollbacksSet,
+		"Rollbacks":            rollbacks,
 		"OpAMPSequenceNum":     opampSequenceNum,
 		"OpAMPHealth":          opampHealth,
 		"OpAMPCapabilities":    opampCapabilities,

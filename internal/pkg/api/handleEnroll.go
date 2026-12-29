@@ -23,7 +23,7 @@ import (
 
 	"go.elastic.co/apm/v2"
 
-	"github.com/elastic/elastic-agent-libs/str"
+	"github.com/elastic/beats/v7/pkg/str"
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
@@ -185,21 +185,11 @@ func (et *EnrollerT) retrieveStaticTokenEnrollmentToken(ctx context.Context, zlo
 }
 
 func (et *EnrollerT) fetchPolicy(ctx context.Context, policyID string) (model.Policy, error) {
-	policies, err := dl.QueryLatestPolicies(ctx, et.bulker)
-	if err != nil {
-		return model.Policy{}, err
-	}
-
-	var policy model.Policy
-	for _, p := range policies {
-		if p.PolicyID == policyID {
-			policy = p
-		}
-	}
-	if policy.PolicyID != policyID {
+	policy, err := dl.QueryLatestPolicy(ctx, et.bulker, policyID)
+	if errors.Is(err, dl.ErrNotFound) {
 		return model.Policy{}, ErrPolicyNotFound
 	}
-	return policy, nil
+	return policy, err
 }
 
 func (et *EnrollerT) _enroll(
@@ -376,6 +366,8 @@ func (et *EnrollerT) _enroll(
 		}
 
 		agent.Active = true
+		agent.UninstallPending = false
+		agent.UninstallPendingSince = ""
 		agent.Namespaces = namespaces
 		agent.LocalMetadata = localMeta
 		agent.AccessAPIKeyID = accessAPIKey.ID
@@ -403,12 +395,22 @@ func (et *EnrollerT) _enroll(
 			dl.FieldAuditUnenrolledReason: nil,
 			dl.FieldUnenrolledAt:          nil,
 			dl.FieldUnenrolledReason:      nil,
+			// clear pending-uninstall state: a re-enrolled agent is active again and
+			// must receive its policy and actions normally.
+			dl.FieldUninstallPending:      false,
+			dl.FieldUninstallPendingSince: nil,
 			dl.FieldUpdatedAt:             now.UTC().Format(time.RFC3339),
 		}
 		// stamp upgraded_at so Kibana's version-specific policy assignment task will re-evaluate this agent
 		if req.ReplaceToken != nil && *req.ReplaceToken != "" && prevVer != "" && prevVer != ver {
 			doc[dl.FieldUpgradedAt] = now.UTC().Format(time.RFC3339)
 		}
+
+		// Note: a pending-uninstall agent's output keys were invalidated and their
+		// doc fields cleared when the UNENROLL was acked (handleUninstallPending),
+		// so re-enrollment needs no special output handling here: the cleared
+		// key with its kept PermissionsHash triggers the check-in recovery guard,
+		// which forces a policy resend that regenerates the output keys.
 		err = dl.UpdateAgent(ctx, et.bulker, agentID, doc, bulk.WithRefresh())
 		if err != nil {
 			return nil, err

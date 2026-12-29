@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 
-	"github.com/elastic/elastic-agent-libs/redact"
+	"github.com/elastic/beats/v7/pkg/redact"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/checkin"
@@ -243,20 +243,18 @@ inputs:
 func TestEnrollAgentWithAgentToServerMessage(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 
-	enrollKey := model.EnrollmentAPIKey{ //nolint:gosec // fake api key used in test
+	enrollKey := model.EnrollmentAPIKey{
 		APIKeyID:   "enroll-key-id",
 		PolicyID:   "policy-123",
 		Namespaces: []string{"my-space"},
 		Active:     true,
 	}
-	enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+	enrollKeyBytes, err := json.Marshal(enrollKey)
 	require.NoError(t, err)
 
 	bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
 		Return(&es.ResultT{
-			HitsT: es.HitsT{
-				Hits: []es.HitT{{Source: enrollKeyBytes}},
-			},
+			Hits: []es.HitT{{Source: enrollKeyBytes}},
 		}, nil)
 
 	agentUID := uuid.Must(uuid.NewV7())
@@ -330,19 +328,17 @@ func TestEnrollAgentWithAgentToServerMessage(t *testing.T) {
 func TestEnrollAgentRateLimiter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
-		enrollKey := model.EnrollmentAPIKey{ //nolint:gosec // fake api key used in test
+		enrollKey := model.EnrollmentAPIKey{
 			APIKeyID: "enroll-key-id",
 			PolicyID: "policy-123",
 			Active:   true,
 		}
-		enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+		enrollKeyBytes, err := json.Marshal(enrollKey)
 		require.NoError(t, err)
 
 		bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
 			Return(&es.ResultT{
-				HitsT: es.HitsT{
-					Hits: []es.HitT{{Source: enrollKeyBytes}},
-				},
+				Hits: []es.HitT{{Source: enrollKeyBytes}},
 			}, nil)
 
 		agentUID := uuid.Must(uuid.NewV7())
@@ -379,16 +375,16 @@ func TestEnrollAgentRateLimiter(t *testing.T) {
 func TestEnrollAgentGeneratesNewUIDWhenFlagSet(t *testing.T) {
 	bulker := ftesting.NewMockBulk()
 
-	enrollKey := model.EnrollmentAPIKey{ //nolint:gosec // fake api key used in test
+	enrollKey := model.EnrollmentAPIKey{
 		APIKeyID: "enroll-key-id",
 		PolicyID: "policy-123",
 		Active:   true,
 	}
-	enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+	enrollKeyBytes, err := json.Marshal(enrollKey)
 	require.NoError(t, err)
 
 	bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
-		Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{Source: enrollKeyBytes}}}}, nil)
+		Return(&es.ResultT{Hits: []es.HitT{{Source: enrollKeyBytes}}}, nil)
 
 	var createdID string
 	bulker.On("Create", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything, mock.Anything).
@@ -462,15 +458,15 @@ func TestEnrollAgentTags(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			bulker := ftesting.NewMockBulk()
-			enrollKey := model.EnrollmentAPIKey{ //nolint:gosec // test data, not real credentials
+			enrollKey := model.EnrollmentAPIKey{
 				APIKeyID: "enroll-key-id",
 				PolicyID: "policy-123",
 				Active:   true,
 			}
-			enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // test data, not real credentials
+			enrollKeyBytes, err := json.Marshal(enrollKey)
 			require.NoError(t, err)
 			bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
-				Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{Source: enrollKeyBytes}}}}, nil)
+				Return(&es.ResultT{Hits: []es.HitT{{Source: enrollKeyBytes}}}, nil)
 			agentUID := uuid.Must(uuid.NewV7())
 			bulker.On("Create", mock.Anything, dl.FleetAgents, agentUID.String(), mock.Anything, mock.Anything).
 				Return("doc-id", nil)
@@ -522,7 +518,7 @@ func TestUpdateAgentWithAgentToServerMessage(t *testing.T) {
 		checker := &mockCheckin{}
 		oa := &OpAMPT{bc: checker}
 
-		agent := &model.Agent{ESDocument: model.ESDocument{Id: "agent-123"}}
+		agent := &model.Agent{Id: "agent-123"}
 
 		msg := &protobufs.AgentToServer{
 			SequenceNum: 7,
@@ -581,7 +577,7 @@ func TestUpdateAgentWithAgentToServerMessage(t *testing.T) {
 		oa := &OpAMPT{bc: checker}
 
 		agent := &model.Agent{
-			ESDocument:            model.ESDocument{Id: "agent-123"},
+			Id:                    "agent-123",
 			AuditUnenrolledReason: reenrolled,
 			AuditUnenrolledTime:   time.Now().UTC().Format(time.RFC3339),
 		}
@@ -632,7 +628,7 @@ func TestHandleMessageAgentDisconnect(t *testing.T) {
 				agentBytes, err := json.Marshal(agent)
 				require.NoError(t, err)
 				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}}, nil)
+					Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
 				return bulker
 			},
 			wantError: false,
@@ -642,7 +638,7 @@ func TestHandleMessageAgentDisconnect(t *testing.T) {
 			getBulker: func(_ *testing.T) *ftesting.MockBulk {
 				bulker := ftesting.NewMockBulk()
 				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{}}}, nil)
+					Return(&es.ResultT{Hits: []es.HitT{}}, nil)
 				return bulker
 			},
 			wantError: true,
@@ -687,16 +683,16 @@ func mockBulkerOpAMPNewEnrollment(t *testing.T, apiKeyID string) *ftesting.MockB
 	t.Helper()
 	bulker := ftesting.NewMockBulk()
 	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-		Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{}}}, nil)
+		Return(&es.ResultT{Hits: []es.HitT{}}, nil)
 	enrollKey := model.EnrollmentAPIKey{
 		APIKeyID: apiKeyID,
 		PolicyID: "policy-123",
 		Active:   true,
 	}
-	enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+	enrollKeyBytes, err := json.Marshal(enrollKey)
 	require.NoError(t, err)
 	bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
-		Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{Source: enrollKeyBytes}}}}, nil)
+		Return(&es.ResultT{Hits: []es.HitT{{Source: enrollKeyBytes}}}, nil)
 	bulker.On("Create", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything, mock.Anything).
 		Return("doc-id", nil)
 	return bulker
@@ -709,7 +705,7 @@ func mockBulkerOpAMPExistingAgent(t *testing.T, lastCheckinStatus string) *ftest
 	agentBytes, err := json.Marshal(agent)
 	require.NoError(t, err)
 	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-		Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}}, nil)
+		Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
 	return bulker
 }
 
@@ -769,6 +765,72 @@ func TestHandleMessageCapabilities(t *testing.T) {
 	}
 }
 
+func mockBulkerOpAMPExistingAgentWithSequence(t *testing.T, sequenceNum int64) *ftesting.MockBulk {
+	t.Helper()
+	bulker := ftesting.NewMockBulk()
+	agent := model.Agent{
+		LastCheckinStatus: string(CheckinRequestStatusOnline),
+		SequenceNum:       sequenceNum,
+	}
+	agentBytes, err := json.Marshal(agent)
+	require.NoError(t, err)
+	bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+		Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
+	return bulker
+}
+
+func TestHandleMessageReportFullState(t *testing.T) {
+	const testAPIKeyID = "test-key"
+	reportFullState := uint64(protobufs.ServerToAgentFlags_ServerToAgentFlags_ReportFullState)
+
+	cases := []struct {
+		name      string
+		getBulker func(t *testing.T) *ftesting.MockBulk
+		sequence  uint64
+		wantFlag  bool
+	}{
+		{
+			name:      "new enrollment reports full state",
+			getBulker: func(t *testing.T) *ftesting.MockBulk { return mockBulkerOpAMPNewEnrollment(t, testAPIKeyID) },
+			wantFlag:  true,
+		},
+		{
+			name:      "steady state does not report full state",
+			getBulker: func(t *testing.T) *ftesting.MockBulk { return mockBulkerOpAMPExistingAgentWithSequence(t, 7) },
+			sequence:  8,
+			wantFlag:  false,
+		},
+		{
+			name:      "sequence drift reports full state",
+			getBulker: func(t *testing.T) *ftesting.MockBulk { return mockBulkerOpAMPExistingAgentWithSequence(t, 7) },
+			sequence:  12,
+			wantFlag:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bulker := tc.getBulker(t)
+			checker := &mockCheckin{}
+			oa := &OpAMPT{bulk: bulker, bc: checker, enrollLimit: limit.NewLimiter(nil)}
+
+			agentUID := uuid.Must(uuid.NewV7())
+			zlog := zerolog.New(io.Discard)
+			apiKey := &apikey.APIKey{ID: testAPIKeyID}
+
+			handler := oa.handleMessage(zlog, apiKey)
+			msg := &protobufs.AgentToServer{
+				InstanceUid: agentUID.Bytes(),
+				SequenceNum: tc.sequence,
+			}
+
+			resp := handler(t.Context(), nil, msg)
+
+			require.Nil(t, resp.ErrorResponse)
+			require.Equal(t, tc.wantFlag, resp.Flags&reportFullState != 0)
+		})
+	}
+}
+
 func TestHandleMessageRequestInstanceUid(t *testing.T) {
 	const testAPIKeyID = "test-key"
 
@@ -785,16 +847,16 @@ func TestHandleMessageRequestInstanceUid(t *testing.T) {
 				t.Helper()
 				bulker := ftesting.NewMockBulk()
 				bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-					Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{}}}, nil)
+					Return(&es.ResultT{Hits: []es.HitT{}}, nil)
 				enrollKey := model.EnrollmentAPIKey{
 					APIKeyID: testAPIKeyID,
 					PolicyID: "policy-123",
 					Active:   true,
 				}
-				enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+				enrollKeyBytes, err := json.Marshal(enrollKey)
 				require.NoError(t, err)
 				bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
-					Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{Source: enrollKeyBytes}}}}, nil)
+					Return(&es.ResultT{Hits: []es.HitT{{Source: enrollKeyBytes}}}, nil)
 				bulker.On("Create", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything, mock.Anything).
 					Run(func(args mock.Arguments) {
 						id, ok := args.Get(2).(string)
@@ -894,7 +956,7 @@ func TestHandleMessageReenrollOldDocBehavior(t *testing.T) {
 		PolicyID: "policy-123",
 		Active:   true,
 	}
-	enrollKeyBytes, err := json.Marshal(enrollKey) //nolint:gosec // fake api key used in test
+	enrollKeyBytes, err := json.Marshal(enrollKey)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -944,11 +1006,11 @@ func TestHandleMessageReenrollOldDocBehavior(t *testing.T) {
 			agentBytes, err := json.Marshal(agent)
 			require.NoError(t, err)
 			bulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-				Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}}, nil)
+				Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-123", Source: agentBytes}}}, nil)
 
 			if tc.flags&uint64(protobufs.AgentToServerFlags_AgentToServerFlags_RequestInstanceUid) != 0 {
 				bulker.On("Search", mock.Anything, dl.FleetEnrollmentAPIKeys, mock.Anything, mock.Anything).
-					Return(&es.ResultT{HitsT: es.HitsT{Hits: []es.HitT{{Source: enrollKeyBytes}}}}, nil)
+					Return(&es.ResultT{Hits: []es.HitT{{Source: enrollKeyBytes}}}, nil)
 				bulker.On("Create", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything, mock.Anything).
 					Return("doc-id", nil)
 			}

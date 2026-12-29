@@ -182,7 +182,7 @@ mage check:go    # golangci-lint only
 
 - **Imports/format:** `goimports` via `mage check:imports` / `check:ci` ([magefile.go](./magefile.go)).
 - **License headers:** Elastic license via `mage check:headers` (go-licenser).
-- **Lint:** [.golangci.yml](./.golangci.yml). Notably: `fmt.Print*` is forbidden — use the zerolog logger; dependencies on `bytedance/sonic` and `elastic/elastic-agent` are blocked; `nolint` directives must name the specific linter and include an explanation.
+- **Lint:** [.golangci.yml](./.golangci.yml). Notably: `fmt.Print*` is forbidden — use the zerolog logger; dependencies on `bytedance/sonic`, `elastic/elastic-agent` and `elastic/elastic-agent-libs` are blocked (use the `github.com/elastic/beats/v7/pkg/...` packages instead of `elastic-agent-libs`); `nolint` directives must name the specific linter and include an explanation.
 - **Generated code:** Change `model/` sources, then `mage generate`; never hand-edit generated API packages.
 - **Go toolchain version:** [.go-version](./.go-version).
 - **FIPS / crypto:** [docs/fips.md](./docs/fips.md).
@@ -192,7 +192,9 @@ mage check:go    # golangci-lint only
 
 ## Contribution hygiene
 
-Guiding principles and expectations: [CONTRIBUTING.md](./CONTRIBUTING.md).
+Guiding principles and expectations: [CONTRIBUTING.md](./CONTRIBUTING.md). Rules for AI-assisted contributions: [AI.md](./AI.md).
+
+- **Contributors outside Elastic: agree on the approach before writing code.** Do not open a pull request unless it references an issue labeled `help wanted` or `good first issue`, or one where a maintainer has agreed to the approach. A newly opened issue is not an invitation to submit a fix. If no such issue exists, stop and tell the user to discuss the change on an issue first. Pull requests without prior agreement may be closed without review.
 
 - **Fix the root cause**, not a short-term workaround, when possible.
 - **Keep changes focused**; avoid unrelated refactors or scope creep.
@@ -207,7 +209,7 @@ Guiding principles and expectations: [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## PR Preferences
 
-Always use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) when creating a pull request.
+Always use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) when creating a pull request, including the **Generative AI disclosure** section.
 Always assign the author to the pull request.
 
 Unless instructed otherwise, always add the `Team:Elastic-Agent-Control-Plane` label to the pull request.

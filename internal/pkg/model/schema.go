@@ -243,6 +243,15 @@ type Agent struct {
 	// Unhealthy reason: input/output/other
 	UnhealthyReason []string `json:"unhealthy_reason,omitempty"`
 
+	// True when the agent has been unenrolled as the first step of a Fleet UNINSTALL flow but is intentionally kept active so it can still receive the follow-up UNINSTALL or CANCEL. unenrolled_at is deliberately not set while the agent is active in this state. Its access API key is kept while output keys are invalidated. When the UNINSTALL is acknowledged the agent is deactivated (active: false, unenrolled_at set) and fully invalidated. The agent enforces which actions it accepts while in this state.
+	UninstallPending bool `json:"uninstall_pending,omitempty"`
+
+	// Date/time set by Fleet Server (server time) when the agent entered the pending-uninstall state (uninstall_pending flipped to true). Cleared when uninstall_pending is cleared (on the UNINSTALL acknowledgement or on re-enrollment).
+	UninstallPendingSince string `json:"uninstall_pending_since,omitempty"`
+
+	// Date/time the Elastic Agent completed a remote UNINSTALL, set by Fleet Server (using server time) when the UNINSTALL action is acknowledged. Distinguishes an uninstalled agent from a plain unenrolled one.
+	UninstalledAt string `json:"uninstalled_at,omitempty"`
+
 	// Date/time the Elastic Agent was last updated
 	UpdatedAt string `json:"updated_at,omitempty"`
 
@@ -425,6 +434,16 @@ type HostMetadata struct {
 
 	// The hostname of the Elastic Agent
 	Name string `json:"name"`
+}
+
+// Metadata Upgrade state metadata reported by the agent
+type Metadata struct {
+
+	// Error message when the upgrade state is UPG_FAILED
+	ErrorMsg string `json:"error_msg,omitempty"`
+
+	// Reason for the upgrade state, e.g. why the upgrade was rolled back when the state is UPG_ROLLBACK
+	Reason string `json:"reason,omitempty"`
 }
 
 // OutputHealth Output health represents a health state of an output
@@ -610,8 +629,14 @@ type ToRetireAPIKeyIdsItems struct {
 	// Output type at the time this key was minted (e.g. elasticsearch, otlp). Used to route invalidation to the correct cluster without relying on current policy state. Empty for records that predate this field.
 	OutputType string `json:"output_type,omitempty"`
 
+	// ID of the policy being prepared when this retirement record was created. Empty for records that predate this field. API keys are not invalidated if the agent reports running this policy at an earlier revision.
+	PolicyID string `json:"policy_id,omitempty"`
+
 	// Date/time the API key was retired
 	RetiredAt string `json:"retired_at,omitempty"`
+
+	// Revision of policy_id being prepared when this retirement record was created. If the agent reports running policy_id, API keys are only invalidated once the reported revision is greater than or equal to this value. Empty for records that predate this field.
+	RevisionIdx int64 `json:"revision_idx,omitempty"`
 
 	// Fleet secret ID for the retired API key, if the key was stored in .fleet-secrets
 	SecretID string `json:"secret_id,omitempty"`
@@ -634,4 +659,13 @@ type Upgrade struct {
 
 // UpgradeDetails Additional upgrade status details.
 type UpgradeDetails struct {
+
+	// Upgrade action id reported by the agent
+	ActionID string `json:"action_id,omitempty"`
+
+	// Upgrade state metadata reported by the agent
+	Metadata *Metadata `json:"metadata,omitempty"`
+
+	// Upgrade state reported by the agent
+	State string `json:"state,omitempty"`
 }

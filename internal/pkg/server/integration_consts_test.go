@@ -7,8 +7,6 @@
 package server
 
 // Literals shared by the integration tests.
-//
-//nolint:gosec // G101: test fixture names, not credentials
 const (
 	tDefault           = "default"
 	tDefaultTitle      = "Default"
@@ -32,4 +30,13 @@ const (
 	tPackageVarSecret  = "package_var_secret"
 	tInlineSecretValue = "inline_secret_value"
 	tPathSecretValue   = "path_secret_value"
+
+	tRemoteES                  = "remoteES"
+	tRemoteESName              = "RemoteES"
+	tRemoteElasticsearch       = "remote_elasticsearch"
+	tServiceToken              = "service_token"
+	tSSLEnabled                = "ssl.enabled"
+	tSSLCertificateAuthorities = "ssl.certificate_authorities"
+	tMonitoring                = "monitoring"
+	tUseOutput                 = "use_output"
 )

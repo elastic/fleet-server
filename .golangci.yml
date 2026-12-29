@@ -2,8 +2,6 @@ version: "2"
 run:
   # timeout for analysis, e.g. 30s, 5m, default is 1m
   timeout: 1m
-  build-tags:
-    - integration
 
 issues:
   # Maximum count of issues with the same text.
@@ -91,8 +89,8 @@ linters:
       min-occurrences: 2
 
     gomoddirectives:
-      # Allow local `replace` directives. Default is false.
-      replace-local: false
+      # Allow local `replace` directives (e.g. dev-tools submodule in go.mod).
+      replace-local: true
     gomodguard:
       blocked:
         # List of blocked modules.
@@ -100,7 +98,9 @@ linters:
           - github.com/bytedance/sonic:
               reason: "Federal restriction on bytedance"
           - github.com/elastic/beats/elastic-agent:
-              reason: "There must be no elastic-agent dependency, use elastic-agent-libs instead."
+              reason: "There must be no elastic-agent dependency, use github.com/elastic/beats/v7/pkg packages instead."
+          - github.com/elastic/elastic-agent-libs:
+              reason: "elastic-agent-libs has been moved into Beats, use github.com/elastic/beats/v7/pkg packages instead."
 
     nakedret:
       # make an issue if func has more lines of code than this setting and it has naked returns; default is 30
@@ -153,6 +153,20 @@ linters:
       # Which file paths to exclude: they will be analyzed, but issues from them won't be reported.
       # "/" will be replaced by the current OS file path separator to properly work on Windows.
       # Default: []
+    rules:
+      # Repeated fixture strings are clearer inline than as constants in tests.
+      - path: _test\.go
+        linters:
+          - goconst
+      # Table-driven test cases repeat similar fixtures on purpose.
+      - path: _test\.go
+        linters:
+          - dupl
+      # Test fixtures that look like credentials (G101) or marshal fake secrets (G117) are not real ones.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G101|G117"
     paths:
       - third_party$
       - builtin$
