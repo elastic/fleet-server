@@ -1,0 +1,6 @@
+kind: bug-fix
+summary: Fix inactive agent checks for remote Elasticsearch outputs
+description: >-
+  Fleet Server no longer treats inactive Elastic Agents on remote Elasticsearch outputs as active
+  during API key updates.
+component: fleet-server

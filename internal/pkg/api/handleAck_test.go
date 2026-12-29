@@ -1473,6 +1473,119 @@ func TestIsAgentActive(t *testing.T) {
 
 			got := isAgentActive(t.Context(), zerolog.Nop(), bulker, "agent-1")
 			assert.Equal(t, tt.want, got)
+			bulker.AssertExpectations(t)
+		})
+	}
+}
+
+func TestUpdateAPIKey(t *testing.T) {
+	errReadAPIKey := errors.New("api key not found")
+
+	tests := []struct {
+		name        string
+		outputName  string
+		apiKeyID    string
+		roles       json.RawMessage
+		readErr     error
+		agentActive bool
+		wantUpdate  bool
+		wantErr     error
+	}{
+		{
+			name:       "stale roles are removed from the API key",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:       "stale roles on a remote output are removed on the output cluster",
+			outputName: "remote-es",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:        "failed API key read succeeds when the agent is active",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: true,
+			wantErr:     nil,
+		},
+		{
+			name:        "failed API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:        "failed remote API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			outputName:  "remote-es",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:       "empty API key ID skips reading the key",
+			outputName: "remote-es",
+			apiKeyID:   "",
+			wantErr:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primaryBulker := ftesting.NewMockBulk()
+			keyBulker := primaryBulker
+			if tt.outputName != "" {
+				remoteBulker := ftesting.NewMockBulk()
+				primaryBulker.On("GetBulker", tt.outputName).Return(remoteBulker)
+				keyBulker = remoteBulker
+			}
+
+			if tt.apiKeyID != "" {
+				var meta *bulk.APIKeyMetadata
+				if tt.readErr == nil {
+					meta = &bulk.APIKeyMetadata{RoleDescriptors: tt.roles}
+				}
+				keyBulker.On("APIKeyRead", mock.Anything, tt.apiKeyID).Return(meta, tt.readErr)
+
+				if tt.wantUpdate {
+					keyBulker.On("APIKeyUpdate", mock.Anything, tt.apiKeyID).Return(nil)
+				}
+				if tt.readErr != nil {
+					source := []byte(`{"active":false}`)
+					if tt.agentActive {
+						source = []byte(`{"active":true}`)
+					}
+					primaryBulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+						Return(&bulk.MgetResponseItem{Found: true, Source: source}, nil)
+				}
+			}
+
+			err := updateAPIKey(
+				t.Context(),
+				zerolog.Nop(),
+				primaryBulker,
+				"agent-1",
+				"policy-1",
+				1,
+				tt.apiKeyID,
+				"perm-hash",
+				nil,
+				tt.outputName,
+			)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			primaryBulker.AssertExpectations(t)
+			if keyBulker != primaryBulker {
+				keyBulker.AssertExpectations(t)
+			}
 		})
 	}
 }

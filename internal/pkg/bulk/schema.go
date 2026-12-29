@@ -90,9 +90,14 @@ type MgetResponseItem struct {
 	//	Routing    string          `json:"_routing"`
 	Source json.RawMessage `json:"_source"`
 	//	Fields     json.RawMessage `json:"_fields"`
+	Error json.RawMessage `json:"error,omitempty"`
 }
 
 func (i *MgetResponseItem) deriveError() error {
+	if len(i.Error) > 0 {
+		// Elasticsearch _mget errors omit the status field.
+		return es.TranslateError(es.NoStatus, i.Error)
+	}
 	if !i.Found {
 		return es.ErrElasticNotFound
 	}
