@@ -34,6 +34,9 @@ import (
 const (
 	TypeUnenroll = "UNENROLL"
 	TypeUpgrade  = "UPGRADE"
+
+	ackResponseAction   = "acks"
+	upgradeStatusFailed = "failed"
 )
 
 var (
@@ -50,7 +53,7 @@ func (e *HTTPError) Error() string {
 
 func NewAckResponse(size int) AckResponse {
 	return AckResponse{
-		Action: "acks",
+		Action: ackResponseAction,
 		Errors: false,
 		Items:  make([]AckResponseItem, size),
 	}
@@ -281,7 +284,16 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 		action, ok := ack.cache.GetAction(event.ActionId)
 		if !ok {
 			// Find action by ID
-			actions, err := dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			var err error
+			action, err = dl.FindAction(vCtx, ack.bulk, event.ActionId)
+			if errors.Is(err, dl.ErrNotFound) {
+				// Set 404 if action is not found. The agent can retry it later.
+				log.Error().Msg("no matching action")
+				setResult(n, http.StatusNotFound)
+				vSpan.End()
+				span.End()
+				continue
+			}
 			if err != nil {
 				log.Error().Err(err).Msg("find action")
 				setError(n, err)
@@ -289,16 +301,6 @@ func (ack *AckT) handleAckEvents(ctx context.Context, zlog zerolog.Logger, agent
 				span.End()
 				continue
 			}
-
-			// Set 404 if action is not found. The agent can retry it later.
-			if len(actions) == 0 {
-				log.Error().Msg("no matching action")
-				setResult(n, http.StatusNotFound)
-				vSpan.End()
-				span.End()
-				continue
-			}
-			action = actions[0]
 			ack.cache.SetAction(action)
 		}
 		vSpan.End()
@@ -445,19 +447,29 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 	agentID string,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
-	bulk := ack.bulk
+	return updateAPIKey(ctx, zlog, ack.bulk, agentID, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
+}
+
+func updateAPIKey(ctx context.Context,
+	zlog zerolog.Logger,
+	primaryBulk bulk.Bulk,
+	agentID string,
+	apiKeyID, permissionHash string,
+	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
 	// use output bulker if exists
+	outBulk := primaryBulk
 	if outputName != "" {
-		outputBulk := ack.bulk.GetBulker(outputName)
+		outputBulk := primaryBulk.GetBulker(outputName)
 		if outputBulk != nil {
 			zlog.Debug().Str(logger.PolicyOutputName, outputName).Msg("Using output bulker in updateAPIKey")
-			bulk = outputBulk
+			outBulk = outputBulk
 		}
 	}
 	if apiKeyID != "" {
-		res, err := bulk.APIKeyRead(ctx, apiKeyID, true)
+		res, err := outBulk.APIKeyRead(ctx, apiKeyID, true)
 		if err != nil {
-			if isAgentActive(ctx, zlog, ack.bulk, agentID) {
+			// Agent documents live on the primary cluster rather than the remote output cluster.
+			if isAgentActive(ctx, zlog, primaryBulk, agentID) {
 				zlog.Warn().
 					Err(err).
 					Str(LogAPIKeyID, apiKeyID).
@@ -483,7 +495,7 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 					Str(LogAPIKeyID, apiKeyID).
 					Msg("Failed to cleanup roles")
 			} else if removedRolesCount > 0 {
-				if err := bulk.APIKeyUpdate(ctx, apiKeyID, permissionHash, clean); err != nil {
+				if err := outBulk.APIKeyUpdate(ctx, apiKeyID, permissionHash, clean); err != nil {
 					zlog.Error().Err(err).RawJSON("roles", clean).Str(LogAPIKeyID, apiKeyID).Str(logger.PolicyOutputName, outputName).Msg("Failed to update API Key")
 				} else {
 					zlog.Debug().
@@ -496,7 +508,7 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 				}
 			}
 		}
-		ack.invalidateAPIKeys(ctx, zlog, toRetireAPIKeyIDs, apiKeyID)
+		invalidateAPIKeys(ctx, zlog, primaryBulk, toRetireAPIKeyIDs, apiKeyID)
 	}
 
 	return nil
@@ -606,7 +618,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 			zlog.Info().Msg("marking agent upgrade as failed, agent logs contain failure message")
 			doc = bulk.UpdateFields{
 				dl.FieldUpgradeStartedAt: nil,
-				dl.FieldUpgradeStatus:    "failed",
+				dl.FieldUpgradeStatus:    upgradeStatusFailed,
 			}
 		} else if event.Payload.Retry {
 			zlog.Info().Int("retry_attempt", event.Payload.RetryAttempt).Msg("marking agent upgrade as retrying")
@@ -615,7 +627,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 			zlog.Info().Int("retry_attempt", event.Payload.RetryAttempt).Msg("marking agent upgrade as failed, agent logs contain failure message")
 			doc = bulk.UpdateFields{
 				dl.FieldUpgradeStartedAt: nil,
-				dl.FieldUpgradeStatus:    "failed",
+				dl.FieldUpgradeStatus:    upgradeStatusFailed,
 			}
 		}
 	} else {
@@ -634,7 +646,7 @@ func (ack *AckT) handleUpgrade(ctx context.Context, zlog zerolog.Logger, agent *
 		return fmt.Errorf("handleUpgrade marshal: %w", err)
 	}
 
-	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRefresh(), bulk.WithRetryOnConflict(3)); err != nil {
+	if err = ack.bulk.Update(ctx, dl.FleetAgents, agent.Id, body, bulk.WithRetryOnConflict(3)); err != nil {
 		return fmt.Errorf("handleUpgrade update: %w", err)
 	}
 

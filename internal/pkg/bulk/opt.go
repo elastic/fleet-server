@@ -32,18 +32,28 @@ type optionsT struct {
 
 type Opt func(*optionsT)
 
+// WithRefresh sets refresh=true on the Elasticsearch request so writes become
+// immediately visible to search.
+//
+// Use this option only for writes that require immediate search visibility.
+// Forced refreshes create a Lucene segment on each flush, trigger segment merges
+// and can saturate the system_write thread pool under concurrent load.
 func WithRefresh() Opt {
 	return func(opt *optionsT) {
 		opt.Refresh = true
 	}
 }
 
+// WithIgnoreUnavailble sets ignore_unavailable=true on search requests so
+// Elasticsearch ignores missing or closed indices instead of returning an error.
 func WithIgnoreUnavailble() Opt {
 	return func(opt *optionsT) {
 		opt.IgnoreUnavailable = true
 	}
 }
 
+// WithRetryOnConflict sets retry_on_conflict on bulk update operations so
+// Elasticsearch retries up to n times on a document version conflict.
 func WithRetryOnConflict(n int) Opt {
 	return func(opt *optionsT) {
 		opt.RetryOnConflict = strconv.Itoa(n)

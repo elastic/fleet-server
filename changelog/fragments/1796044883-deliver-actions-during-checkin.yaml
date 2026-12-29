@@ -1,0 +1,6 @@
+kind: bug-fix
+summary: Deliver new actions during concurrent Elastic Agent check-ins
+description: >-
+  When an Elastic Agent checks in during action dispatch, Fleet Server includes newly created
+  actions in that check-in. Elastic Agents receive those actions without delay.
+component: fleet-server

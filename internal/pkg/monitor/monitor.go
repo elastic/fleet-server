@@ -140,8 +140,8 @@ func NewSimple(index string, esCli, monCli *elasticsearch.Client, opts ...Option
 // WithFetchSize sets the fetch size of the monitor.
 func WithFetchSize(fetchSize int) Option {
 	return func(m SimpleMonitor) {
-		if fetchSize > 0 {
-			m.(*simpleMonitorT).fetchSize = fetchSize
+		if sm, ok := m.(*simpleMonitorT); ok && fetchSize > 0 {
+			sm.fetchSize = fetchSize
 		}
 	}
 }
@@ -149,33 +149,43 @@ func WithFetchSize(fetchSize int) Option {
 // WithPollTimeout sets the global checkpoint polling timeout
 func WithPollTimeout(to time.Duration) Option {
 	return func(m SimpleMonitor) {
-		m.(*simpleMonitorT).pollTimeout = to
+		if sm, ok := m.(*simpleMonitorT); ok {
+			sm.pollTimeout = to
+		}
 	}
 }
 
 // WithExpiration adds the expiration field to the monitor query.
 func WithExpiration(withExpiration bool) Option {
 	return func(m SimpleMonitor) {
-		m.(*simpleMonitorT).withExpiration = withExpiration
+		if sm, ok := m.(*simpleMonitorT); ok {
+			sm.withExpiration = withExpiration
+		}
 	}
 }
 
 // WithReadyChan allows to pass the channel that will signal when monitor is ready.
 func WithReadyChan(readyCh chan error) Option {
 	return func(m SimpleMonitor) {
-		m.(*simpleMonitorT).readyCh = readyCh
+		if sm, ok := m.(*simpleMonitorT); ok {
+			sm.readyCh = readyCh
+		}
 	}
 }
 
 func WithAPMTracer(tracer *apm.Tracer) Option {
 	return func(m SimpleMonitor) {
-		m.(*simpleMonitorT).tracer = tracer
+		if sm, ok := m.(*simpleMonitorT); ok {
+			sm.tracer = tracer
+		}
 	}
 }
 
 func WithDebounceTime(dur time.Duration) Option {
 	return func(m SimpleMonitor) {
-		m.(*simpleMonitorT).debounceTime = dur
+		if sm, ok := m.(*simpleMonitorT); ok {
+			sm.debounceTime = dur
+		}
 	}
 }
 
@@ -377,10 +387,11 @@ func (m *simpleMonitorT) Run(ctx context.Context) (err error) {
 func (m *simpleMonitorT) notify(ctx context.Context, hits []es.HitT) int {
 	sz := len(hits)
 	if sz > 0 {
+		// Update the checkpoint first so that it always includes the hits sent to the consumer.
+		maxVal := hits[sz-1].SeqNo
+		m.storeCheckpoint([]int64{maxVal})
 		select {
 		case m.outCh <- hits:
-			maxVal := hits[sz-1].SeqNo
-			m.storeCheckpoint([]int64{maxVal})
 			return sz
 		case <-ctx.Done():
 		}
@@ -392,7 +403,7 @@ func (m *simpleMonitorT) fetch(ctx context.Context, checkpoint, maxCheckpoint sq
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	// Run check query that detects that there are new documents available
-	params := map[string]interface{}{
+	params := map[string]any{
 		dl.FieldSeqNo:    checkpoint.Value(),
 		dl.FieldMaxSeqNo: maxCheckpoint.Value(),
 	}
@@ -408,7 +419,7 @@ func (m *simpleMonitorT) fetch(ctx context.Context, checkpoint, maxCheckpoint sq
 	return hits, nil
 }
 
-func (m *simpleMonitorT) search(ctx context.Context, tmpl *dsl.Tmpl, params map[string]interface{}, seqNos sqn.SeqNo) ([]es.HitT, error) {
+func (m *simpleMonitorT) search(ctx context.Context, tmpl *dsl.Tmpl, params map[string]any, seqNos sqn.SeqNo) ([]es.HitT, error) {
 	span, ctx := apm.StartSpan(ctx, "action", "fleet_search")
 	defer span.End()
 	query, err := tmpl.Render(params)

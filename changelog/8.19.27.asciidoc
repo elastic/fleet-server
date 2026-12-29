@@ -1,0 +1,42 @@
+// begin 8.19.27 relnotes
+
+[[release-notes-8.19.27]]
+==  8.19.27
+
+Review important information about the  8.19.27 release.
+
+
+
+
+
+
+
+
+
+
+
+
+[discrete]
+[[enhancements-8.19.27]]
+=== Enhancements
+
+
+
+
+* Update Go to 1.27.5. https://github.com/elastic/fleet-server/pull/8456[#8456] 
+* Build FIPS artifacts with the native Go FIPS 140-3 module instead of Microsoft Go and OpenSSL, so they no longer use the OpenSSL FIPS provider or OpenSSL configuration. https://github.com/elastic/fleet-server/pull/8471[#8471] https://github.com/elastic/fleet-server/issues/8457[#8457]
+
+
+
+
+[discrete]
+[[bug-fixes-8.19.27]]
+=== Bug fixes
+
+
+
+
+* Remove `local_metadata` keys that Elastic Agent no longer sends from the stored agent document. https://github.com/elastic/fleet-server/pull/8421[#8421] https://github.com/elastic/fleet-server/issues/8355[#8355]
+* Dispatch actions only to the Elastic Agents connected to each Fleet Server. https://github.com/elastic/fleet-server/pull/8391[#8391] https://github.com/elastic/fleet-server/issues/8290[#8290]
+
+// end 8.19.27 relnotes
