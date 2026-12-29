@@ -222,7 +222,7 @@ func TestConfig(t *testing.T) {
 		}
 		expected.Inputs[0].Server.Limits = generateServerLimits(2500)
 		t.Log("After expect")
-		assert.EqualExportedValues(t, expected, *cfg)
+		assert.EqualExportedValues(t, &expected, cfg)
 
 	})
 }
@@ -230,7 +230,7 @@ func TestConfig(t *testing.T) {
 func TestLoadStandaloneAgentMetadata(t *testing.T) {
 	t.Run("generates agent id", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.LoadStandaloneAgentMetadata()
+		require.NoError(t, cfg.LoadStandaloneAgentMetadata())
 		assert.Len(t, cfg.Fleet.Agent.ID, 36)
 		_, err := uuid.FromString(cfg.Fleet.Agent.ID)
 		assert.NoError(t, err)
