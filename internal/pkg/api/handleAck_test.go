@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // test cases have some duplication
 package api
 
 import (
@@ -23,6 +22,7 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
+	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
@@ -651,7 +652,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		context.Background(), []string{"toRetire1"}).
 		Return(nil)
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func() *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
 			Hits: []es.HitT{{
@@ -664,7 +665,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		return m
 	}
 
-	bulker := bulkerFn(t)
+	bulker := bulkerFn()
 
 	logger := testlog.SetLogger(t)
 	ack := &AckT{bulk: bulker}
@@ -682,7 +683,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 
 	remoteBulker := ftesting.NewMockBulk()
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func() *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
 			Hits: []es.HitT{},
@@ -692,7 +693,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 		return m
 	}
 
-	bulker := bulkerFn(t)
+	bulker := bulkerFn()
 
 	logger := testlog.SetLogger(t)
 	ack := &AckT{bulk: bulker}
@@ -860,7 +861,7 @@ func TestValidateAckRequest(t *testing.T) {
 			if tc.expErr == nil {
 				assert.NoError(t, err)
 			} else {
-				// Asserting error messages prior to ErrorAs becuase ErrorAs modifies
+				// Asserting error messages prior to ErrorAs because ErrorAs modifies
 				// the target error. If we assert error messages after calling ErrorAs
 				// we will end up with false positives.
 				assert.Equal(t, tc.expErr.Error(), err.Error())
@@ -869,105 +870,6 @@ func TestValidateAckRequest(t *testing.T) {
 			assert.Equal(t, tc.expAck, ackRes)
 		})
 	}
-}
-<<<<<<< HEAD
-=======
-
-func TestDeleteRetiredSecrets(t *testing.T) {
-	logger := testlog.SetLogger(t)
-	_ = logger
-
-	t.Run("deletes secrets for items with a SecretID", func(t *testing.T) {
-		bulker := ftesting.NewMockBulk()
-		bulker.On("DeleteSecret", mock.Anything, "secret-1").Return(nil).Once()
-		bulker.On("DeleteSecret", mock.Anything, "secret-2").Return(nil).Once()
-
-		items := []model.ToRetireAPIKeyIdsItems{
-			{ID: "key-1", SecretID: "secret-1"},
-			{ID: "key-2", SecretID: "secret-2"},
-			{ID: "key-3"}, // no SecretID — plaintext key, no cleanup needed
-		}
-
-		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
-		bulker.AssertExpectations(t)
-		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "")
-	})
-
-	t.Run("logs warning on delete failure but does not return error", func(t *testing.T) {
-		bulker := ftesting.NewMockBulk()
-		bulker.On("DeleteSecret", mock.Anything, "secret-bad").Return(errors.New("delete failed")).Once()
-
-		items := []model.ToRetireAPIKeyIdsItems{
-			{ID: "key-1", SecretID: "secret-bad"},
-		}
-
-		// Should not panic or propagate the error.
-		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
-		bulker.AssertExpectations(t)
-	})
-
-	t.Run("no-op when all items lack a SecretID", func(t *testing.T) {
-		bulker := ftesting.NewMockBulk()
-		items := []model.ToRetireAPIKeyIdsItems{
-			{ID: "key-1"},
-			{ID: "key-2"},
-		}
-		deleteRetiredSecrets(context.Background(), testlog.SetLogger(t), bulker, items)
-		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, mock.Anything)
-	})
-}
-
-// TestHandlePolicyChangeGatesRetirementOnAckedRevision checks that the ack path gates on the
-// acked revision rather than the agent doc's stored revision, which is only advanced afterwards.
-// Records parked by a previous policy or predating the revision fields are retired on any ack.
-func TestHandlePolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
-	const policyID = "policy1"
-	newAgent := func() *model.Agent {
-		return &model.Agent{
-			Id:                "agent-id",
-			PolicyID:          policyID,
-			PolicyRevisionIdx: 1,
-			Outputs: map[string]*model.PolicyOutput{
-				"default": {
-					ToRetireAPIKeyIds: []model.ToRetireAPIKeyIdsItems{
-						{ID: "key1", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3},
-						{ID: "reassigned", PolicyID: "policy0", RevisionIdx: 9},
-						{ID: "legacy", SecretID: "secret-legacy"},
-					},
-				},
-			},
-		}
-	}
-
-	t.Run("ack for an intermediate revision keeps the key parked by a later revision", func(t *testing.T) {
-		bulker := ftesting.NewMockBulk()
-		bulker.On("GetBulker", "default").Return(nil)
-		bulker.On("APIKeyInvalidate", mock.Anything, []string{"reassigned", "legacy"}).Return(nil).Once()
-		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
-		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
-		ack := &AckT{bulk: bulker}
-
-		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":2")
-		require.NoError(t, err)
-
-		bulker.AssertExpectations(t)
-		bulker.AssertNotCalled(t, "DeleteSecret", mock.Anything, "secret1")
-	})
-
-	t.Run("ack for the parking revision retires the key before the doc revision is advanced", func(t *testing.T) {
-		bulker := ftesting.NewMockBulk()
-		bulker.On("GetBulker", "default").Return(nil)
-		invalidate := bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "reassigned", "legacy"}).Return(nil).Once()
-		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
-		bulker.On("DeleteSecret", mock.Anything, "secret-legacy").Return(nil).Once()
-		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once().NotBefore(invalidate)
-		ack := &AckT{bulk: bulker}
-
-		err := ack.handlePolicyChange(context.Background(), testlog.SetLogger(t), newAgent(), "policy:"+policyID+":3")
-		require.NoError(t, err)
-
-		bulker.AssertExpectations(t)
-	})
 }
 
 func TestUpdateAPIKey(t *testing.T) {
@@ -1061,8 +963,6 @@ func TestUpdateAPIKey(t *testing.T) {
 				zerolog.Nop(),
 				primaryBulker,
 				"agent-1",
-				"policy-1",
-				1,
 				tt.apiKeyID,
 				"perm-hash",
 				nil,
@@ -1081,4 +981,3 @@ func TestUpdateAPIKey(t *testing.T) {
 		})
 	}
 }
->>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
