@@ -1507,7 +1507,7 @@ func getAgentAndVerifyAPIKeyID(ctx context.Context, bulker bulk.Bulk, agentID st
 func findAgentByAPIKeyID(ctx context.Context, bulker bulk.Bulk, id string) (*model.Agent, error) {
 	span, ctx := apm.StartSpan(ctx, "findAgentByID", "search")
 	defer span.End()
-	agent, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByAssessAPIKeyID, dl.FieldAccessAPIKeyID, id)
+	agent, err := dl.FindAgentByAccessAPIKeyID(ctx, bulker, id)
 	if err != nil {
 		if errors.Is(err, dl.ErrNotFound) {
 			err = ErrAgentNotFound

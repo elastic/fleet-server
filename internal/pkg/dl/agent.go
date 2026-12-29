@@ -23,8 +23,8 @@ const (
 )
 
 var (
-	QueryAgentByAssessAPIKeyID = prepareAgentFindByAccessAPIKeyID()
-	QueryAgentByEnrollmentID   = prepareAgentFindByEnrollmentID()
+	queryAgentByAccessAPIKeyID = prepareAgentFindByAccessAPIKeyID()
+	queryAgentByEnrollmentID   = prepareAgentFindByEnrollmentID()
 )
 
 func prepareAgentFindByAccessAPIKeyID() *dsl.Tmpl {
@@ -61,7 +61,15 @@ func GetAgent(ctx context.Context, bulker bulk.Bulk, agentID string, opt ...Opti
 	return agent, nil
 }
 
-func FindAgent(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, name string, v any, opt ...Option) (model.Agent, error) {
+func FindAgentByEnrollmentID(ctx context.Context, bulker bulk.Bulk, enrollmentID string, opt ...Option) (model.Agent, error) {
+	return findAgent(ctx, bulker, queryAgentByEnrollmentID, FieldEnrollmentID, enrollmentID, opt...)
+}
+
+func FindAgentByAccessAPIKeyID(ctx context.Context, bulker bulk.Bulk, apiKeyID string, opt ...Option) (model.Agent, error) {
+	return findAgent(ctx, bulker, queryAgentByAccessAPIKeyID, FieldAccessAPIKeyID, apiKeyID, opt...)
+}
+
+func findAgent(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, name string, v any, opt ...Option) (model.Agent, error) {
 	o := newOption(FleetAgents, opt...)
 	res, err := SearchWithOneParam(ctx, bulker, tmpl, o.indexName, name, v, o.bulkOpts...)
 	if err != nil {

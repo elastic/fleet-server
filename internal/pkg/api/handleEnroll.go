@@ -213,7 +213,7 @@ func (et *EnrollerT) _enroll(
 		vSpan, vCtx := apm.StartSpan(ctx, "checkEnrollmentID", "validate")
 		enrollmentID = *req.EnrollmentId
 		var err error
-		agent, err = dl.FindAgent(vCtx, et.bulker, dl.QueryAgentByEnrollmentID, dl.FieldEnrollmentID, enrollmentID,
+		agent, err = dl.FindAgentByEnrollmentID(vCtx, et.bulker, enrollmentID,
 			dl.WithBulkOpts(bulk.WithDedupeKey(enrollmentID, dl.FleetAgents)))
 		if err != nil {
 			if errors.Is(err, bulk.ErrEnrollDuplicate) {
@@ -682,7 +682,7 @@ func createFleetAgent(ctx context.Context, bulker bulk.Bulk, id string, agent mo
 
 	if syncWrite {
 		// Sync path: write directly with refresh=wait_for so the document is immediately
-		// visible to any retry pod's FindAgent search, preventing ghost agents.
+		// visible to any retry pod's FindAgentByEnrollmentID search, preventing ghost agents.
 		//
 		// The ES client retries transient failures, including timeouts for create requests
 		// (es.WithRetryOnTimeoutForCreate). A timed-out write has an unknown outcome, so the
