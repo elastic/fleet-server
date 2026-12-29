@@ -451,13 +451,8 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 
 func updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
-<<<<<<< HEAD
-	bulk bulk.Bulk,
-	agentID string,
-=======
 	primaryBulk bulk.Bulk,
-	agentID, policyID string, revisionIdx int64,
->>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
+	agentID string,
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
 	// use output bulker if exists
@@ -513,19 +508,11 @@ func updateAPIKey(ctx context.Context,
 			}
 		}
 	}
-<<<<<<< HEAD
 	// Process retirement records regardless of whether an active key is present.
 	// This handles entries that park records without a live replacement key — e.g.,
 	// an mOTLP→external OTLP transition where the output survives but the key is retired.
-	invalidateAPIKeys(ctx, zlog, bulk, toRetireAPIKeyIDs, apiKeyID)
-	deleteRetiredSecrets(ctx, zlog, bulk, toRetireAPIKeyIDs)
-=======
-
-	// remove API keys that are no longer being used by the agent
-	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
-	invalidateAPIKeys(ctx, zlog, primaryBulk, due, apiKeyID)
-	deleteRetiredSecrets(ctx, zlog, primaryBulk, due)
->>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
+	invalidateAPIKeys(ctx, zlog, primaryBulk, toRetireAPIKeyIDs, apiKeyID)
+	deleteRetiredSecrets(ctx, zlog, primaryBulk, toRetireAPIKeyIDs)
 
 	return nil
 }
