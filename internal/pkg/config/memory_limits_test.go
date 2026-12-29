@@ -64,11 +64,13 @@ func TestMemEnvLimitsFeatureFlag(t *testing.T) {
 	setHostMemory(t, 65_536)
 	log := testlog.SetLogger(t)
 
-	off := memEnvLimits(&log, &Input{Server: Server{Runtime: Runtime{MemoryLimit: 2048 * mib}}}).Server.CheckinLimit.Max
-	on := memEnvLimits(&log, memInput(Runtime{})).Server.CheckinLimit.Max
+	in := &Input{Server: Server{Runtime: Runtime{MemoryLimit: 2048 * mib, GCPercent: 20}}}
+	off := memEnvLimits(&log, in).Server.CheckinLimit.Max
+	require.Equal(t, int64(10_000), off)
 
-	require.Equal(t, int64(10_000), off, "limits_from_memory off must keep the tier limit of the detected memory")
-	require.Greater(t, on, off, "limits_from_memory on must calculate the limit from memory")
+	in.Server.Features.LimitsFromMemory.Enabled = true
+	on := memEnvLimits(&log, in).Server.CheckinLimit.Max
+	require.Equal(t, int64(12_755), on)
 }
 
 func TestMemEnvLimitsHostTier(t *testing.T) {
@@ -81,60 +83,17 @@ func TestMemEnvLimitsHostTier(t *testing.T) {
 	require.Equal(t, int64(10_000), l.Server.CheckinLimit.Max, "a host without a container limit must keep the tier limit of its RAM")
 }
 
-func TestMemEnvLimitsMemoryPercent(t *testing.T) {
+func TestMemEnvLimitsGCPercent(t *testing.T) {
 	setGOGC(t, 100)
 	setMemory(t, 4096, memSourceCgroup)
 	setHostMemory(t, 65_536)
 	log := testlog.SetLogger(t)
-	in := memInput(Runtime{})
 
-	byDefault := memEnvLimits(&log, in).Server.CheckinLimit.Max
-	in.Server.Features.LimitsFromMemory.MemoryPercent = 100
-	withAllMemory := memEnvLimits(&log, in).Server.CheckinLimit.Max
+	fromSetting := memEnvLimits(&log, memInput(Runtime{GCPercent: 20}))
+	setGOGC(t, 20)
+	fromRuntime := memEnvLimits(&log, memInput(Runtime{}))
 
-	require.Greater(t, withAllMemory, byDefault, "memory_percent of 100 must allow more check-ins than the default of 75")
-}
-
-func TestMemEnvLimitsRuntime(t *testing.T) {
-	setGOGC(t, 100)
-	setHostMemory(t, 65_536)
-	checkinMax := func(t *testing.T, memoryMB uint64, source memSource, rt Runtime) int64 {
-		t.Helper()
-		setMemory(t, memoryMB, source)
-		log := testlog.SetLogger(t)
-		return memEnvLimits(&log, memInput(rt)).Server.CheckinLimit.Max
-	}
-	baseline := checkinMax(t, 4096, memSourceCgroup, Runtime{})
-
-	t.Run("reserve memory from GOMEMLIMIT like from cgroup", func(t *testing.T) {
-		require.Equal(t, baseline, checkinMax(t, 4096, memSourceGoMemLimit, Runtime{}))
-	})
-
-	t.Run("use default GOGC when gc_percent turns GC off", func(t *testing.T) {
-		require.Equal(t, baseline, checkinMax(t, 4096, memSourceCgroup, Runtime{GCPercent: -1}))
-	})
-
-	t.Run("use gc_percent as GOGC", func(t *testing.T) {
-		fromSetting := checkinMax(t, 4096, memSourceCgroup, Runtime{GCPercent: 20})
-		setGOGC(t, 20)
-		require.Equal(t, checkinMax(t, 4096, memSourceCgroup, Runtime{}), fromSetting)
-	})
-
-	t.Run("use memory_limit before detected memory", func(t *testing.T) {
-		fromSetting := checkinMax(t, 16_384, memSourceCgroup, Runtime{MemoryLimit: 4_000_000_000})
-		require.Equal(t, checkinMax(t, 4_000_000_000/mib, memSourceCgroup, Runtime{}), fromSetting)
-	})
-
-	t.Run("ignore current Go memory limit when memory_limit turns it off", func(t *testing.T) {
-		prev := debug.SetMemoryLimit(128 * mib)
-		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
-		prevCgroup := cgroupMemMB
-		cgroupMemMB = func() (uint64, bool) { return 4096, true }
-		t.Cleanup(func() { cgroupMemMB = prevCgroup })
-		log := testlog.SetLogger(t)
-
-		require.Equal(t, baseline, memEnvLimits(&log, memInput(Runtime{MemoryLimit: math.MaxInt64})).Server.CheckinLimit.Max)
-	})
+	require.Equal(t, fromRuntime.Server.CheckinLimit.Max, fromSetting.Server.CheckinLimit.Max)
 }
 
 func TestGCPercent(t *testing.T) {
@@ -155,20 +114,11 @@ func TestGCPercent(t *testing.T) {
 }
 
 func TestCheckinMaxFromMemory(t *testing.T) {
-	// perAgent is the memory of one agent with its long poll and idle connection.
-	perAgent := int64(checkinLongPollBytes + checkinIdleConnBytes)
-
-	// expectedCheckinMax applies the formula to memoryMB, memoryPercent, gogc and cacheMaxCost.
-	expectedCheckinMax := func(memoryMB, memoryPercent, gogc, cacheMaxCost int64) int64 {
-		return (memoryMB*mib*memoryPercent/(100+gogc) - cacheMaxCost) / perAgent
-	}
-
 	testCases := []struct {
 		Name               string
 		TierCheckinMax     int64
 		HostMemoryMB       uint64
 		MemoryMB           uint64
-		MemoryPercent      int
 		GOGC               int
 		CacheMaxCost       int64
 		ExpectedCheckinMax int64
@@ -178,37 +128,21 @@ func TestCheckinMaxFromMemory(t *testing.T) {
 			TierCheckinMax:     1000,
 			MemoryMB:           4096,
 			GOGC:               100,
-			ExpectedCheckinMax: expectedCheckinMax(4096, defaultLimitsFromMemoryPercent, 100, defaultCacheMaxCost),
+			ExpectedCheckinMax: 15_383,
 		},
 		{
 			Name:               "calculate limit from memory with GOGC=20",
 			TierCheckinMax:     1000,
 			MemoryMB:           4096,
 			GOGC:               20,
-			ExpectedCheckinMax: expectedCheckinMax(4096, defaultLimitsFromMemoryPercent, 20, defaultCacheMaxCost),
+			ExpectedCheckinMax: 25_895,
 		},
 		{
 			Name:               "use default GOGC when GC is off",
 			TierCheckinMax:     1000,
 			MemoryMB:           4096,
 			GOGC:               -1,
-			ExpectedCheckinMax: expectedCheckinMax(4096, defaultLimitsFromMemoryPercent, 100, defaultCacheMaxCost),
-		},
-		{
-			Name:               "use configured memory_percent instead of the default",
-			TierCheckinMax:     1000,
-			MemoryMB:           4096,
-			MemoryPercent:      100,
-			GOGC:               100,
-			ExpectedCheckinMax: expectedCheckinMax(4096, 100, 100, defaultCacheMaxCost),
-		},
-		{
-			Name:               "keep tier limit when memory_percent is not valid",
-			TierCheckinMax:     1000,
-			MemoryMB:           4096,
-			MemoryPercent:      101,
-			GOGC:               100,
-			ExpectedCheckinMax: 1000,
+			ExpectedCheckinMax: 15_383,
 		},
 		{
 			Name:               "use configured cache instead of tier cache",
@@ -216,7 +150,7 @@ func TestCheckinMaxFromMemory(t *testing.T) {
 			MemoryMB:           4096,
 			GOGC:               100,
 			CacheMaxCost:       512 * mib,
-			ExpectedCheckinMax: expectedCheckinMax(4096, defaultLimitsFromMemoryPercent, 100, 512*mib),
+			ExpectedCheckinMax: 11_826,
 		},
 		{
 			Name:               "keep tier limit when formula gives less",
@@ -263,7 +197,7 @@ func TestCheckinMaxFromMemory(t *testing.T) {
 			tier := defaultEnvLimits()
 			tier.Server.CheckinLimit.Max = tc.TierCheckinMax
 
-			got := checkinMaxFromMemory(tier, tc.MemoryMB, cmp.Or(tc.MemoryPercent, defaultLimitsFromMemoryPercent), tc.GOGC, tc.CacheMaxCost)
+			got := checkinMaxFromMemory(tier, tc.MemoryMB, tc.GOGC, tc.CacheMaxCost)
 
 			require.Equal(t, tc.ExpectedCheckinMax, got)
 		})
@@ -282,8 +216,8 @@ func TestMaxConnectionsFromCheckinMax(t *testing.T) {
 			Name:                   "scale max_connections by the check-in ratio",
 			TierCheckinMax:         10_000,
 			TierMaxConnections:     22_000,
-			CheckinMax:             19_325,
-			ExpectedMaxConnections: 42_515,
+			CheckinMax:             25_895,
+			ExpectedMaxConnections: 56_969,
 		},
 		{
 			Name:                   "keep no connection limit when tier has none",
@@ -326,6 +260,23 @@ func TestMemEnvLimitsMaxConnections(t *testing.T) {
 }
 
 func TestAvailableMemoryMB(t *testing.T) {
+	t.Run("uses memory_limit before GOMEMLIMIT", func(t *testing.T) {
+		setMemory(t, 16_384, memSourceGoMemLimit)
+
+		got, source := availableMemoryMB(Runtime{MemoryLimit: 4_000_000_000})
+		assert.Equal(t, uint64(4_000_000_000/mib), got)
+		assert.Equal(t, memSourceGoMemLimit, source)
+	})
+
+	t.Run("uses the cgroup limit when memory_limit disables GOMEMLIMIT", func(t *testing.T) {
+		setMemory(t, 4096, memSourceCgroup)
+		debug.SetMemoryLimit(128 * mib)
+
+		got, source := availableMemoryMB(Runtime{MemoryLimit: math.MaxInt64})
+		assert.Equal(t, uint64(4096), got)
+		assert.Equal(t, memSourceCgroup, source)
+	})
+
 	t.Run("uses GOMEMLIMIT when set", func(t *testing.T) {
 		const setLimit = int64(256 * 1024 * 1024) // 256 MiB
 		prev := debug.SetMemoryLimit(setLimit)
@@ -435,11 +386,8 @@ func setHostMemory(t *testing.T, memoryMB uint64) {
 // memInput returns an input with rt and the check-in limit from memory turned on.
 func memInput(rt Runtime) *Input {
 	return &Input{Server: Server{
-		Runtime: rt,
-		Features: FeatureFlags{LimitsFromMemory: LimitsFromMemoryConfig{
-			Enabled:       true,
-			MemoryPercent: defaultLimitsFromMemoryPercent,
-		}},
+		Runtime:  rt,
+		Features: FeatureFlags{LimitsFromMemory: LimitsFromMemoryConfig{Enabled: true}},
 	}}
 }
 

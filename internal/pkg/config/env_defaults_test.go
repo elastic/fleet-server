@@ -46,6 +46,17 @@ func TestLoadLimits(t *testing.T) {
 	}
 }
 
+func TestLoadLimitsMaxAgentsPrecedence(t *testing.T) {
+	log := testlog.SetLogger(t)
+	in := memInput(Runtime{MemoryLimit: 4096 * mib})
+	in.Server.Limits.MaxAgents = 2500
+
+	l := loadLimits(&log, in)
+
+	assert.Equal(t, int64(2500), l.Server.CheckinLimit.Max)
+	assert.Equal(t, 7000, l.Server.MaxConnections)
+}
+
 func TestEnvLimitsClone(t *testing.T) {
 	size := uint64(100)
 	l := defaultEnvLimits()

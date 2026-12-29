@@ -292,9 +292,6 @@ fleet:
 #        limits_from_memory:
 #          enabled: false
 #
-#          // percentage of the available memory that Fleet Server uses to calculate the limits
-#          memory_percent: 75
-#
 #        // Input conditions Fleet Server evaluates before sending a policy to an agent.
 #        evaluate_conditions:
 #          // Omit Synthetics inputs and streams pinned to another agent by an exact
