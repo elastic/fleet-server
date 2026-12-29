@@ -1120,7 +1120,7 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk5(in *jle
 				in.Delim('[')
 				if out.Items == nil {
 					if !in.IsDelim(']') {
-						out.Items = make([]MgetResponseItem, 0, 1)
+						out.Items = make([]MgetResponseItem, 0, 0)
 					} else {
 						out.Items = []MgetResponseItem{}
 					}
@@ -1237,6 +1237,14 @@ func easyjsonCef4e921DecodeGithubComElasticFleetServerV7InternalPkgBulk6(in *jle
 					in.AddError((out.Source).UnmarshalJSON(data))
 				}
 			}
+		case "error":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				if data := in.Raw(); in.Ok() {
+					in.AddError((out.Error).UnmarshalJSON(data))
+				}
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -1275,6 +1283,11 @@ func easyjsonCef4e921EncodeGithubComElasticFleetServerV7InternalPkgBulk6(out *jw
 		const prefix string = ",\"_source\":"
 		out.RawString(prefix)
 		out.Raw((in.Source).MarshalJSON())
+	}
+	if len(in.Error) != 0 {
+		const prefix string = ",\"error\":"
+		out.RawString(prefix)
+		out.Raw((in.Error).MarshalJSON())
 	}
 	out.RawByte('}')
 }

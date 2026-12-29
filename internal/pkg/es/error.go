@@ -5,17 +5,26 @@
 package es
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 )
 
+// NoStatus represents an absent HTTP status code that must be inferred from the error type.
+const NoStatus = 0
+
 const (
-	unknownErrorType         = "unknown_error"
-	timeoutErrorType         = "timeout_exception"
-	indexNotFoundErrorType   = "index_not_found_exception"
-	versionConflictErrorType = "version_conflict_engine_exception"
+	unknownErrorType           = "unknown_error"
+	timeoutErrorType           = "timeout_exception"
+	indexNotFoundErrorType     = "index_not_found_exception"
+	versionConflictErrorType   = "version_conflict_engine_exception"
+	rejectedExecutionErrorType = "es_rejected_execution_exception"
+	circuitBreakingErrorType   = "circuit_breaking_exception"
+	noShardAvailableErrorType  = "no_shard_available_action_exception"
+	securityErrorType          = "security_exception"
 )
 
 // TODO: Why do we have both ErrElastic and ErrorT?  Very strange.
@@ -31,9 +40,10 @@ type ErrElastic struct {
 }
 
 func (e *ErrElastic) Unwrap() error {
-	if e.Type == indexNotFoundErrorType {
+	switch e.Type {
+	case indexNotFoundErrorType:
 		return ErrIndexNotFound
-	} else if e.Type == timeoutErrorType {
+	case timeoutErrorType:
 		return ErrTimeout
 	}
 
@@ -75,6 +85,7 @@ var (
 	ErrTimeout                = errors.New("timeout")
 	ErrNotFound               = errors.New("not found")
 
+	// Error types matched in non-JSON error strings for sentinel error unwrapping.
 	knownErrorTypes = [3]string{
 		timeoutErrorType,
 		indexNotFoundErrorType,
@@ -94,6 +105,18 @@ var (
 		ErrElasticVersionConflict.Error():     versionConflictErrorType,
 		"VersionConflictEngineException":      versionConflictErrorType,
 	}
+
+	// Maps Elasticsearch exception types to HTTP status codes per
+	// ExceptionsHelper.status and ElasticsearchException.status:
+	// https://github.com/elastic/elasticsearch/blob/f8d1d2afa67afd1b9769751fde35f86c5ec885d9/server/src/main/java/org/elasticsearch/ExceptionsHelper.java#L58-L71
+	// https://github.com/elastic/elasticsearch/blob/f8d1d2afa67afd1b9769751fde35f86c5ec885d9/server/src/main/java/org/elasticsearch/ElasticsearchException.java#L215-L222
+	errorStatusMap = map[string]int{
+		indexNotFoundErrorType:     http.StatusNotFound,
+		securityErrorType:          http.StatusForbidden,
+		rejectedExecutionErrorType: http.StatusTooManyRequests,
+		circuitBreakingErrorType:   http.StatusTooManyRequests,
+		noShardAvailableErrorType:  http.StatusServiceUnavailable,
+	}
 )
 
 func TranslateError(status int, rawError json.RawMessage) error {
@@ -101,6 +124,16 @@ func TranslateError(status int, rawError json.RawMessage) error {
 		return nil
 	}
 
+	err := translateErrorPayload(status, rawError)
+	if status == NoStatus {
+		if esErr, ok := errors.AsType[*ErrElastic](err); ok {
+			esErr.Status = statusForError(esErr)
+		}
+	}
+	return err
+}
+
+func translateErrorPayload(status int, rawError json.RawMessage) error {
 	if len(rawError) == 0 {
 		// error was omitted
 		return &ErrElastic{
@@ -126,6 +159,15 @@ func TranslateError(status int, rawError json.RawMessage) error {
 			Reason: reason,
 		}
 	}
+}
+
+func statusForError(esErr *ErrElastic) int {
+	status := cmp.Or(
+		errorStatusMap[esErr.Type],
+		errorStatusMap[esErr.Cause.Type],
+		http.StatusInternalServerError,
+	)
+	return status
 }
 
 func errType(errBody string) string {
