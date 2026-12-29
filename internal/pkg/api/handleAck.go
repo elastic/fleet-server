@@ -605,6 +605,7 @@ func removeRetiredAPIKeyRecords(ctx context.Context,
 		return
 	}
 
+	//nolint:goconst // "source" is the Elasticsearch script field name; a constant would not make it clearer.
 	body, err := json.Marshal(map[string]any{
 		"script": map[string]any{
 			"lang": "painless",

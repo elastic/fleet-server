@@ -618,7 +618,7 @@ outputs.remove(params.removed_output_name);
 // output's active API key, or nil if it has none.
 func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputName string, active *model.ToRetireAPIKeyIdsItems) ([]byte, error) {
 	return painlessScriptBody(retireRemovedOutputScript, map[string]any{
-		"output_name":         survivingOutputName,
+		"output_name":         survivingOutputName, //nolint:goconst // Painless script parameter name
 		"removed_output_name": removedOutputName,
 		"active":              active,
 	})
