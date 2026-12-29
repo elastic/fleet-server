@@ -111,11 +111,26 @@ func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index strin
 
 	// Writes under test do not always force a refresh. Refresh here so those
 	// writes are visible to DeleteByQuery. Otherwise DeleteByQuery sees stale
-	// document versions and fails with a 409 version conflict. Errors (for
-	// example index not found) are ignored here because DeleteByQuery reports
-	// any real failure.
-	if r, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(index), cli.Indices.Refresh.WithContext(ctx)); err == nil {
-		r.Body.Close()
+	// document versions and fails with 409 Conflict or misses unrefreshed docs.
+	refreshRes, err := cli.Indices.Refresh(
+		cli.Indices.Refresh.WithContext(ctx),
+		cli.Indices.Refresh.WithIndex(index),
+	)
+	if err != nil {
+		t.Fatalf("could not clean index %s, refresh failed: %v", index, err)
+	}
+	defer refreshRes.Body.Close()
+
+	var refreshBody es.Response
+	if err := json.NewDecoder(refreshRes.Body).Decode(&refreshBody); err != nil {
+		t.Fatalf("could not decode ES refresh response for %s: %v", index, err)
+	}
+	if refreshRes.IsError() {
+		if err := es.TranslateError(refreshRes.StatusCode, refreshBody.Error); err != nil && !errors.Is(err, es.ErrIndexNotFound) {
+			t.Fatalf("could not clean index %s, refresh returned an error: %v", index, err)
+		}
+	} else if refreshBody.Shards.Failed > 0 {
+		t.Fatalf("could not clean index %s, refresh reported %d failed shards", index, refreshBody.Shards.Failed)
 	}
 
 	res, err := cli.DeleteByQuery([]string{index}, bytes.NewReader(query),
