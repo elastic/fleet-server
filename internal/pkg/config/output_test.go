@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // duplicated lines used for test cases
 package config
 
 import (
@@ -117,8 +116,8 @@ func TestToESConfig(t *testing.T) {
 
 	copts := cmp.Options{
 		cmpopts.IgnoreUnexported(http.Transport{}),
-		cmpopts.IgnoreFields(http.Transport{}, "DialContext"),
-		cmpopts.IgnoreUnexported(tls.Config{}), //nolint:gosec //test case
+		cmpopts.IgnoreFields(http.Transport{}, "DialContext", "Proxy", "TLSClientConfig.VerifyConnection"),
+		cmpopts.IgnoreUnexported(tls.Config{}),
 	}
 
 	for name, test := range testcases {
@@ -126,13 +125,6 @@ func TestToESConfig(t *testing.T) {
 			_ = testlog.SetLogger(t)
 			res, err := test.cfg.ToESConfig(false)
 			require.NoError(t, err)
-
-			// cmp.Diff can't handle function pointers.
-			transport := res.Transport.(*http.Transport)
-			transport.Proxy = nil
-			if transport.TLSClientConfig != nil {
-				transport.TLSClientConfig.VerifyConnection = nil
-			}
 
 			test.result.Header.Set("X-elastic-product-origin", "fleet")
 			assert.True(t, cmp.Equal(test.result, res, copts...), "mismatch (-want +got)\n%s", cmp.Diff(test.result, res, copts...))
@@ -168,7 +160,6 @@ func TestToESConfig(t *testing.T) {
 			},
 		}
 
-		es.Transport.(*http.Transport).Proxy = nil
 		assert.True(t, cmp.Equal(expect, es, copts...), "mismatch (-want +got)\n%s", cmp.Diff(expect, es, copts...))
 	})
 
@@ -200,7 +191,6 @@ func TestToESConfig(t *testing.T) {
 			},
 		}
 
-		es.Transport.(*http.Transport).Proxy = nil
 		assert.True(t, cmp.Equal(expect, es, copts...), "mismatch (-want +got)\n%s", cmp.Diff(expect, es, copts...))
 	})
 
