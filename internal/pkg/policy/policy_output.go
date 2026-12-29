@@ -596,7 +596,7 @@ def removed = outputs.get(params.removed_output_name);
 if (removed == null) { ctx.op = 'noop'; return; }
 def storedKeyID = removed.get('` + dl.FieldPolicyOutputAPIKeyID + `');
 boolean hasStoredKey = storedKeyID != null && storedKeyID != '';
-if (hasStoredKey && (params.active == null || storedKeyID != params.active.get('id'))) { throw new IllegalStateException('` + staleOutputMsg + `'); }
+if (hasStoredKey && (params.active == null || storedKeyID != params.active.get('id'))) { throw new IllegalStateException('` + StaleOutputMsg + `'); }
 if (outputs.get(params.output_name) == null) { outputs.put(params.output_name, new HashMap()); }
 def survivor = outputs.get(params.output_name);
 if (survivor.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { survivor.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
@@ -624,7 +624,7 @@ func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputN
 	})
 }
 
-const staleOutputMsg = "output API key changed since the agent was read"
+const StaleOutputMsg = "output API key changed since the agent was read"
 
 // retireActiveKeyScript parks params.record on the output and clears its active key fields. If
 // the entry is already gone the update is a noop. If the stored api_key_id no longer matches the
@@ -636,7 +636,7 @@ if (outputs == null) { ctx.op = 'noop'; return; }
 def output = outputs.get(params.output_name);
 if (output == null) { ctx.op = 'noop'; return; }
 def storedKeyID = output.get('` + dl.FieldPolicyOutputAPIKeyID + `');
-if ((storedKeyID == null ? '' : storedKeyID) != params.record.get('id')) { throw new IllegalStateException('` + staleOutputMsg + `'); }
+if ((storedKeyID == null ? '' : storedKeyID) != params.record.get('id')) { throw new IllegalStateException('` + StaleOutputMsg + `'); }
 if (output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `') == null) { output.put('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `', new ArrayList()); }
 def records = output.get('` + dl.FieldPolicyOutputToRetireAPIKeyIDs + `');
 boolean parked = false;

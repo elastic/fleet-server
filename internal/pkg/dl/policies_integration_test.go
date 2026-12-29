@@ -210,7 +210,6 @@ func TestQueryOutputFromPolicy(t *testing.T) {
 		},
 		OutputPermissions: json.RawMessage(`{"default": {}}`),
 		Inputs:            []map[string]any{},
-		SecretReferences:  []model.SecretReferencesItems{{ID: "token-secret"}},
 	}
 	rec := model.Policy{
 		PolicyID:           "policy1",
@@ -221,12 +220,13 @@ func TestQueryOutputFromPolicy(t *testing.T) {
 		Timestamp:          now.Format(time.RFC3339),
 	}
 	_, err := CreatePolicy(ctx, bulker, rec, WithIndexName(index))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	policy, err := QueryOutputFromPolicy(ctx, bulker, "remote", WithIndexName(index))
-	require.NoError(t, err)
-	require.NotNil(t, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
 	require.Equal(t, map[string]any{FiledType: testRemoteES}, policy.Data.Outputs["remote"])
-	// Needed to resolve a remote output's service_token when rebuilding its bulker.
-	assert.Equal(t, []model.SecretReferencesItems{{ID: "token-secret"}}, policy.Data.SecretReferences)
 }

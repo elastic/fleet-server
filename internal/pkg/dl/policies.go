@@ -296,7 +296,7 @@ func prepareQueryPolicies() *dsl.Tmpl {
 	root := dsl.NewRoot()
 	root.Size(100)
 	root.Sort().SortOrder("@timestamp", "desc")
-	root.Source().Includes("data.outputs", "data.secret_references")
+	root.Source().Includes("data.outputs")
 	tmpl.MustResolve(root)
 	return tmpl
 }

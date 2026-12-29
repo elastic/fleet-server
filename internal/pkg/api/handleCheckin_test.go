@@ -2631,7 +2631,7 @@ func TestProcessPolicyStopsWhenOutputAPIKeyChanged(t *testing.T) {
 
 			agent := &model.Agent{Id: "agent1", Outputs: tc.outputs}
 			action, _, err := processPolicy(t.Context(), testlog.SetLogger(t), bulker, agent, pp, true, nil)
-			require.Error(t, err)
+			require.ErrorContains(t, err, policy.StaleOutputMsg)
 			assert.Nil(t, action, "the policy must not be delivered")
 			bulker.AssertExpectations(t)
 		})
