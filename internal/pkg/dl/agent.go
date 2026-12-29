@@ -46,20 +46,19 @@ func GetAgent(ctx context.Context, bulker bulk.Bulk, agentID string, opt ...Opti
 	if err != nil {
 		if errors.Is(err, es.ErrElasticNotFound) {
 			return model.Agent{}, ErrNotFound
-		} else {
-			return model.Agent{}, err
 		}
+		return model.Agent{}, fmt.Errorf("failed getting agent: %w", err)
 	}
 	err = json.Unmarshal(data.Source, &agent)
 	if err != nil {
-		return model.Agent{}, err
+		return model.Agent{}, fmt.Errorf("could not unmarshal ES document into model.Agent: %w", err)
 	}
 
 	agent.Id = agentID
 	agent.SeqNo = data.SeqNo
 	agent.Version = data.Version
 
-	return agent, err
+	return agent, nil
 }
 
 func FindAgent(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, name string, v any, opt ...Option) (model.Agent, error) {
