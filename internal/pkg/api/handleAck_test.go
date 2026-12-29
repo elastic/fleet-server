@@ -4,7 +4,6 @@
 
 //go:build !integration
 
-//nolint:dupl // test cases have some duplication
 package api
 
 import (
@@ -18,10 +17,12 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/rs/zerolog"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
+	"github.com/elastic/fleet-server/v7/internal/pkg/dl"
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func BenchmarkMakeUpdatePolicyBody(b *testing.B) {
@@ -650,7 +652,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		context.Background(), []string{"toRetire1"}).
 		Return(nil)
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func() *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
 			Hits: []es.HitT{{
@@ -663,7 +665,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPolicies(t *testing.T) {
 		return m
 	}
 
-	bulker := bulkerFn(t)
+	bulker := bulkerFn()
 
 	logger := testlog.SetLogger(t)
 	ack := &AckT{bulk: bulker}
@@ -681,7 +683,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 
 	remoteBulker := ftesting.NewMockBulk()
 
-	bulkerFn := func(t *testing.T) *ftesting.MockBulk {
+	bulkerFn := func() *ftesting.MockBulk {
 		m := ftesting.NewMockBulk()
 		m.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{HitsT: es.HitsT{
 			Hits: []es.HitT{},
@@ -691,7 +693,7 @@ func TestInvalidateAPIKeysRemoteOutputReadFromPoliciesNotFound(t *testing.T) {
 		return m
 	}
 
-	bulker := bulkerFn(t)
+	bulker := bulkerFn()
 
 	logger := testlog.SetLogger(t)
 	ack := &AckT{bulk: bulker}
@@ -859,13 +861,123 @@ func TestValidateAckRequest(t *testing.T) {
 			if tc.expErr == nil {
 				assert.NoError(t, err)
 			} else {
-				// Asserting error messages prior to ErrorAs becuase ErrorAs modifies
+				// Asserting error messages prior to ErrorAs because ErrorAs modifies
 				// the target error. If we assert error messages after calling ErrorAs
 				// we will end up with false positives.
 				assert.Equal(t, tc.expErr.Error(), err.Error())
 				assert.ErrorAs(t, err, &tc.expErr)
 			}
 			assert.Equal(t, tc.expAck, ackRes)
+		})
+	}
+}
+
+func TestUpdateAPIKey(t *testing.T) {
+	errReadAPIKey := errors.New("api key not found")
+
+	tests := []struct {
+		name        string
+		outputName  string
+		apiKeyID    string
+		roles       json.RawMessage
+		readErr     error
+		agentActive bool
+		wantUpdate  bool
+		wantErr     error
+	}{
+		{
+			name:       "stale roles are removed from the API key",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:       "stale roles on a remote output are removed on the output cluster",
+			outputName: "remote-es",
+			apiKeyID:   "api-key-1",
+			roles:      json.RawMessage(`{"keep":{},"old-rdstale":{}}`),
+			wantUpdate: true,
+		},
+		{
+			name:        "failed API key read succeeds when the agent is active",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: true,
+			wantErr:     nil,
+		},
+		{
+			name:        "failed API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:        "failed remote API key read returns ErrUpdatingInactiveAgent when the agent is inactive",
+			outputName:  "remote-es",
+			apiKeyID:    "api-key-1",
+			readErr:     errReadAPIKey,
+			agentActive: false,
+			wantErr:     ErrUpdatingInactiveAgent,
+		},
+		{
+			name:       "empty API key ID skips reading the key",
+			outputName: "remote-es",
+			apiKeyID:   "",
+			wantErr:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primaryBulker := ftesting.NewMockBulk()
+			keyBulker := primaryBulker
+			if tt.outputName != "" {
+				remoteBulker := ftesting.NewMockBulk()
+				primaryBulker.On("GetBulker", tt.outputName).Return(remoteBulker)
+				keyBulker = remoteBulker
+			}
+
+			if tt.apiKeyID != "" {
+				var meta *bulk.APIKeyMetadata
+				if tt.readErr == nil {
+					meta = &bulk.APIKeyMetadata{RoleDescriptors: tt.roles}
+				}
+				keyBulker.On("APIKeyRead", mock.Anything, tt.apiKeyID).Return(meta, tt.readErr)
+
+				if tt.wantUpdate {
+					keyBulker.On("APIKeyUpdate", mock.Anything, tt.apiKeyID).Return(nil)
+				}
+				if tt.readErr != nil {
+					source := []byte(`{"active":false}`)
+					if tt.agentActive {
+						source = []byte(`{"active":true}`)
+					}
+					primaryBulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
+						Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-1", Source: source}}}, nil)
+				}
+			}
+
+			err := updateAPIKey(
+				t.Context(),
+				zerolog.Nop(),
+				primaryBulker,
+				"agent-1",
+				tt.apiKeyID,
+				"perm-hash",
+				nil,
+				tt.outputName,
+			)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			primaryBulker.AssertExpectations(t)
+			if keyBulker != primaryBulker {
+				keyBulker.AssertExpectations(t)
+			}
 		})
 	}
 }
