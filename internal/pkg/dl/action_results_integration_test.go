@@ -9,11 +9,13 @@ package dl
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
@@ -106,6 +108,16 @@ func TestActionsResultsStored(t *testing.T) {
 	ctx = testlog.SetLogger(t).WithContext(ctx)
 
 	index, bulker, acrs := setupActionResults(ctx, t)
+
+	client := bulker.Client()
+	refresh, err := client.Indices.Refresh(
+		client.Indices.Refresh.WithContext(ctx),
+		client.Indices.Refresh.WithIndex(index),
+	)
+	require.NoError(t, err)
+	err = refresh.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, refresh.StatusCode)
 
 	res, err := bulker.Search(ctx, index, []byte("{}"))
 	if err != nil {
