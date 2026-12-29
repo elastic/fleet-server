@@ -42,7 +42,7 @@ func prepareAgentFindByField(field string) *dsl.Tmpl {
 func GetAgent(ctx context.Context, bulker bulk.Bulk, agentID string, opt ...Option) (model.Agent, error) {
 	o := newOption(FleetAgents, opt...)
 	var agent model.Agent
-	data, err := bulker.ReadRaw(ctx, o.indexName, agentID)
+	data, err := bulker.ReadRaw(ctx, o.indexName, agentID, o.bulkOpts...)
 	if err != nil {
 		if errors.Is(err, es.ErrElasticNotFound) {
 			return model.Agent{}, ErrNotFound
