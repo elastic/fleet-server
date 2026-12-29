@@ -487,7 +487,7 @@ func (et *EnrollerT) _checkAgent(ctx context.Context, zlog zerolog.Logger, agent
 		zlog.Debug().Err(err).
 			Str("ID", agentID).
 			Msg("Agent with ID not found")
-		if !errors.Is(err, dl.ErrNotFound) && !errors.Is(err, es.ErrIndexNotFound) && !strings.Contains(err.Error(), "no such index") {
+		if !errors.Is(err, dl.ErrNotFound) && !errors.Is(err, es.ErrIndexNotFound) {
 			return model.Agent{}, err
 		}
 		return model.Agent{}, nil
