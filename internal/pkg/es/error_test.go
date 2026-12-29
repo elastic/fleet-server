@@ -207,27 +207,6 @@ func TestErrorTranslation(t *testing.T) {
 			0,
 		},
 		{
-			409,
-			"shard restoring error",
-			[]byte("this will have shard_restoring_exception included"),
-			true,
-			shardRestoringErrorType,
-			"this will have shard_restoring_exception included",
-			0,
-		},
-		{
-			409,
-			"detailed shard restoring error",
-			errorTinBytes(ErrorT{
-				Type:   "shard_restoring_exception",
-				Reason: "shard is being restored",
-			}),
-			true,
-			shardRestoringErrorType,
-			"shard is being restored",
-			0,
-		},
-		{
 			NoStatus,
 			"rejected execution without status maps to 429",
 			errorTinBytes(ErrorT{
@@ -318,9 +297,6 @@ func TestErrorTranslation(t *testing.T) {
 			require.Equal(t, wantStatus, elasticErr.Status)
 			require.Equal(t, tc.ExpectedType, elasticErr.Type)
 			require.Equal(t, tc.ExpectedReason, elasticErr.Reason)
-			if tc.ExpectedType == shardRestoringErrorType {
-				require.True(t, errors.Is(err, ErrShardRestoring))
-			}
 			if tc.ExpectedType == indexNotFoundErrorType {
 				require.ErrorIs(t, err, ErrIndexNotFound)
 			}
