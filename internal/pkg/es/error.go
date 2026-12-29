@@ -23,10 +23,10 @@ const (
 	securityErrorType          = "security_exception"
 	shardRestoringErrorType    = "shard_restoring_exception"
 	indexNotFoundErrorType     = "index_not_found_exception"
-	timeoutErrorType           = "timeout_exception"
 	versionConflictErrorType   = "version_conflict_engine_exception"
 	circuitBreakingErrorType   = "circuit_breaking_exception"
 	rejectedExecutionErrorType = "es_rejected_execution_exception"
+	timeoutErrorType           = "timeout_exception"
 	noShardAvailableErrorType  = "no_shard_available_action_exception"
 )
 
@@ -122,9 +122,9 @@ var (
 		securityErrorType:          http.StatusForbidden,
 		shardRestoringErrorType:    http.StatusForbidden,
 		indexNotFoundErrorType:     http.StatusNotFound,
-		timeoutErrorType:           http.StatusRequestTimeout,
 		circuitBreakingErrorType:   http.StatusTooManyRequests,
 		rejectedExecutionErrorType: http.StatusTooManyRequests,
+		timeoutErrorType:           http.StatusTooManyRequests,
 		noShardAvailableErrorType:  http.StatusServiceUnavailable,
 	}
 )

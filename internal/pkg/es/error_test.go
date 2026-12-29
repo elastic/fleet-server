@@ -265,7 +265,7 @@ func TestErrorTranslation(t *testing.T) {
 		},
 		{
 			NoStatus,
-			"timeout without status maps to 408",
+			"timeout without status maps to 429",
 			errorTinBytes(ErrorT{
 				Type:   "timeout_exception",
 				Reason: "request timed out",
@@ -273,7 +273,7 @@ func TestErrorTranslation(t *testing.T) {
 			true,
 			timeoutErrorType,
 			"request timed out",
-			http.StatusRequestTimeout,
+			http.StatusTooManyRequests,
 		},
 		{
 			NoStatus,
