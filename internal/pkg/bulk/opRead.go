@@ -54,6 +54,10 @@ func (b *Bulker) ReadRaw(ctx context.Context, index, id string, opts ...Opt) (*M
 	if !ok {
 		return nil, fmt.Errorf("unable to cast response to *MgetResponseItem, detected type: %T", resp.data)
 	}
+
+	if err := r.deriveError(); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -170,7 +174,6 @@ func (b *Bulker) flushRead(ctx context.Context, queue queueT) error {
 		item := &blk.Items[i]
 		select {
 		case n.ch <- respT{
-			err:  item.deriveError(),
 			idx:  n.idx,
 			data: item,
 		}:
