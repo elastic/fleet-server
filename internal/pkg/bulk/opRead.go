@@ -138,6 +138,7 @@ func (b *Bulker) flushRead(ctx context.Context, queue queueT) error {
 	bodySz, err := buf.ReadFrom(res.Body)
 	if err != nil {
 		zerolog.Ctx(ctx).Error().Err(err).Str("mod", kModBulk).Msg("Response error")
+		return err
 	}
 
 	// prealloc slice
