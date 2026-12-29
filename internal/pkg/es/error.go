@@ -18,14 +18,16 @@ const NoStatus = 0
 
 const (
 	unknownErrorType           = "unknown_error"
-	timeoutErrorType           = "timeout_exception"
-	indexNotFoundErrorType     = "index_not_found_exception"
-	versionConflictErrorType   = "version_conflict_engine_exception"
-	shardRestoringErrorType    = "shard_restoring_exception"
-	rejectedExecutionErrorType = "es_rejected_execution_exception"
-	circuitBreakingErrorType   = "circuit_breaking_exception"
-	noShardAvailableErrorType  = "no_shard_available_action_exception"
+	illegalArgumentErrorType   = "illegal_argument_exception"
+	indexClosedErrorType       = "index_closed_exception"
 	securityErrorType          = "security_exception"
+	indexNotFoundErrorType     = "index_not_found_exception"
+	timeoutErrorType           = "timeout_exception"
+	versionConflictErrorType   = "version_conflict_engine_exception"
+	circuitBreakingErrorType   = "circuit_breaking_exception"
+	rejectedExecutionErrorType = "es_rejected_execution_exception"
+	noShardAvailableErrorType  = "no_shard_available_action_exception"
+	shardRestoringErrorType    = "shard_restoring_exception"
 )
 
 // TODO: Why do we have both ErrElastic and ErrorT?  Very strange.
@@ -115,11 +117,15 @@ var (
 	// https://github.com/elastic/elasticsearch/blob/f8d1d2afa67afd1b9769751fde35f86c5ec885d9/server/src/main/java/org/elasticsearch/ExceptionsHelper.java#L58-L71
 	// https://github.com/elastic/elasticsearch/blob/f8d1d2afa67afd1b9769751fde35f86c5ec885d9/server/src/main/java/org/elasticsearch/ElasticsearchException.java#L215-L222
 	errorStatusMap = map[string]int{
-		indexNotFoundErrorType:     http.StatusNotFound,
+		illegalArgumentErrorType:   http.StatusBadRequest,
+		indexClosedErrorType:       http.StatusBadRequest,
 		securityErrorType:          http.StatusForbidden,
-		rejectedExecutionErrorType: http.StatusTooManyRequests,
+		indexNotFoundErrorType:     http.StatusNotFound,
+		timeoutErrorType:           http.StatusRequestTimeout,
 		circuitBreakingErrorType:   http.StatusTooManyRequests,
+		rejectedExecutionErrorType: http.StatusTooManyRequests,
 		noShardAvailableErrorType:  http.StatusServiceUnavailable,
+		shardRestoringErrorType:    http.StatusServiceUnavailable,
 	}
 )
 
