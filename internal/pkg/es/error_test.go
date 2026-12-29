@@ -9,11 +9,8 @@ package es
 import (
 	"cmp"
 	"encoding/json"
-<<<<<<< HEAD
-=======
 	"errors"
 	"net/http"
->>>>>>> fb46310 (Handle per-document errors in bulk _mget (#8569))
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -209,8 +206,6 @@ func TestErrorTranslation(t *testing.T) {
 			"IndexNotFoundException[no such index [.fleet-actions]]",
 			0,
 		},
-<<<<<<< HEAD
-=======
 		{
 			409,
 			"shard restoring error",
@@ -301,7 +296,6 @@ func TestErrorTranslation(t *testing.T) {
 			"conflict",
 			0,
 		},
->>>>>>> fb46310 (Handle per-document errors in bulk _mget (#8569))
 	}
 
 	for _, tc := range testCases {
@@ -324,15 +318,12 @@ func TestErrorTranslation(t *testing.T) {
 			require.Equal(t, wantStatus, elasticErr.Status)
 			require.Equal(t, tc.ExpectedType, elasticErr.Type)
 			require.Equal(t, tc.ExpectedReason, elasticErr.Reason)
-<<<<<<< HEAD
-=======
 			if tc.ExpectedType == shardRestoringErrorType {
 				require.True(t, errors.Is(err, ErrShardRestoring))
 			}
 			if tc.ExpectedType == indexNotFoundErrorType {
 				require.ErrorIs(t, err, ErrIndexNotFound)
 			}
->>>>>>> fb46310 (Handle per-document errors in bulk _mget (#8569))
 		})
 	}
 }

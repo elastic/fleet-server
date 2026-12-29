@@ -17,12 +17,6 @@ import (
 const NoStatus = 0
 
 const (
-<<<<<<< HEAD
-	unknownErrorType         = "unknown_error"
-	timeoutErrorType         = "timeout_exception"
-	indexNotFoundErrorType   = "index_not_found_exception"
-	versionConflictErrorType = "version_conflict_engine_exception"
-=======
 	unknownErrorType           = "unknown_error"
 	timeoutErrorType           = "timeout_exception"
 	indexNotFoundErrorType     = "index_not_found_exception"
@@ -32,7 +26,6 @@ const (
 	circuitBreakingErrorType   = "circuit_breaking_exception"
 	noShardAvailableErrorType  = "no_shard_available_action_exception"
 	securityErrorType          = "security_exception"
->>>>>>> fb46310 (Handle per-document errors in bulk _mget (#8569))
 )
 
 // TODO: Why do we have both ErrElastic and ErrorT?  Very strange.
@@ -48,10 +41,13 @@ type ErrElastic struct {
 }
 
 func (e *ErrElastic) Unwrap() error {
-	if e.Type == indexNotFoundErrorType {
+	switch e.Type {
+	case indexNotFoundErrorType:
 		return ErrIndexNotFound
-	} else if e.Type == timeoutErrorType {
+	case timeoutErrorType:
 		return ErrTimeout
+	case shardRestoringErrorType:
+		return ErrShardRestoring
 	}
 
 	return nil
@@ -91,16 +87,14 @@ var (
 	ErrIndexNotFound          = errors.New("index not found")
 	ErrTimeout                = errors.New("timeout")
 	ErrNotFound               = errors.New("not found")
+	ErrShardRestoring         = errors.New("shard restoring")
 
-<<<<<<< HEAD
-	knownErrorTypes = [3]string{
-=======
 	// Error types matched in non-JSON error strings for sentinel error unwrapping.
-	knownErrorTypes = [4]string{
->>>>>>> fb46310 (Handle per-document errors in bulk _mget (#8569))
+	knownErrorTypes = [...]string{
 		timeoutErrorType,
 		indexNotFoundErrorType,
 		versionConflictErrorType,
+		shardRestoringErrorType,
 	}
 
 	// helps with native translation of native java exceptions

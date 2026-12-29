@@ -13,8 +13,11 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
@@ -657,7 +660,7 @@ func TestReadRaw(t *testing.T) {
 				}
 				return resp, nil
 			})
-			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+			bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour), WithFlushThresholdCount(1))
 			var allocated *bulkT
 			origNew := bulker.blkPool.New
 			bulker.blkPool.New = func() any {
@@ -671,7 +674,7 @@ func TestReadRaw(t *testing.T) {
 			readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
 			defer cancelRead()
 
-			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1", WithFlushAfter(1))
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1")
 			if tt.wantErr != nil || tt.wantErrType != "" {
 				require.Error(t, err)
 				assert.Nil(t, item)
@@ -773,7 +776,7 @@ func TestReadRawBatch(t *testing.T) {
 		return resp, nil
 	})
 
-	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour), WithFlushThresholdCount(len(calls)))
 	ctx := runBulker(t, bulker)
 
 	readCtx, cancelReads := context.WithTimeout(ctx, 10*time.Second)
@@ -788,7 +791,7 @@ func TestReadRawBatch(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, call := range calls {
 		wg.Go(func() {
-			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", call.id, WithFlushAfter(len(calls)))
+			item, err := bulker.ReadRaw(readCtx, ".fleet-agents", call.id)
 			results[i] = readResult{item: item, err: err}
 		})
 	}
