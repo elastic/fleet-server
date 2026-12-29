@@ -109,6 +109,15 @@ func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index strin
 
 	cli := bulker.Client()
 
+	// Writes under test do not always force a refresh. Refresh here so those
+	// writes are visible to DeleteByQuery. Otherwise DeleteByQuery sees stale
+	// document versions and fails with a 409 version conflict. Errors (for
+	// example index not found) are ignored here because DeleteByQuery reports
+	// any real failure.
+	if r, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(index), cli.Indices.Refresh.WithContext(ctx)); err == nil {
+		r.Body.Close()
+	}
+
 	res, err := cli.DeleteByQuery([]string{index}, bytes.NewReader(query),
 		cli.DeleteByQuery.WithContext(ctx),
 		cli.DeleteByQuery.WithRefresh(true),
