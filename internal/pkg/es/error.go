@@ -21,7 +21,6 @@ const (
 	timeoutErrorType           = "timeout_exception"
 	indexNotFoundErrorType     = "index_not_found_exception"
 	versionConflictErrorType   = "version_conflict_engine_exception"
-	shardRestoringErrorType    = "shard_restoring_exception"
 	rejectedExecutionErrorType = "es_rejected_execution_exception"
 	circuitBreakingErrorType   = "circuit_breaking_exception"
 	noShardAvailableErrorType  = "no_shard_available_action_exception"
@@ -46,8 +45,6 @@ func (e *ErrElastic) Unwrap() error {
 		return ErrIndexNotFound
 	case timeoutErrorType:
 		return ErrTimeout
-	case shardRestoringErrorType:
-		return ErrShardRestoring
 	}
 
 	return nil
@@ -87,14 +84,12 @@ var (
 	ErrIndexNotFound          = errors.New("index not found")
 	ErrTimeout                = errors.New("timeout")
 	ErrNotFound               = errors.New("not found")
-	ErrShardRestoring         = errors.New("shard restoring")
 
 	// Error types matched in non-JSON error strings for sentinel error unwrapping.
-	knownErrorTypes = [...]string{
+	knownErrorTypes = [3]string{
 		timeoutErrorType,
 		indexNotFoundErrorType,
 		versionConflictErrorType,
-		shardRestoringErrorType,
 	}
 
 	// helps with native translation of native java exceptions
