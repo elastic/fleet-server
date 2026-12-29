@@ -444,13 +444,32 @@ func (ack *AckT) handlePolicyChange(ctx context.Context, zlog zerolog.Logger, ag
 
 func (ack *AckT) updateAPIKey(ctx context.Context,
 	zlog zerolog.Logger,
+<<<<<<< HEAD
 	agentID string,
+=======
+	agentID, policyID string, revisionIdx int64,
+	apiKeyID, permissionHash string,
+	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
+	return updateAPIKey(ctx, zlog, ack.bulk, agentID, policyID, revisionIdx, apiKeyID, permissionHash, toRetireAPIKeyIDs, outputName)
+}
+
+func updateAPIKey(ctx context.Context,
+	zlog zerolog.Logger,
+	primaryBulk bulk.Bulk,
+	agentID, policyID string, revisionIdx int64,
+>>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
 	apiKeyID, permissionHash string,
 	toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, outputName string) error {
 	bulk := ack.bulk
 	// use output bulker if exists
+<<<<<<< HEAD
 	if outputName != "" {
 		outputBulk := ack.bulk.GetBulker(outputName)
+=======
+	outBulk := primaryBulk
+	if outputName != "" {
+		outputBulk := primaryBulk.GetBulker(outputName)
+>>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
 		if outputBulk != nil {
 			zlog.Debug().Str(logger.PolicyOutputName, outputName).Msg("Using output bulker in updateAPIKey")
 			bulk = outputBulk
@@ -459,7 +478,12 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 	if apiKeyID != "" {
 		res, err := bulk.APIKeyRead(ctx, apiKeyID, true)
 		if err != nil {
+<<<<<<< HEAD
 			if isAgentActive(ctx, zlog, ack.bulk, agentID) {
+=======
+			// Agent documents live on the primary cluster rather than the remote output cluster.
+			if isAgentActive(ctx, zlog, primaryBulk, agentID) {
+>>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
 				zlog.Warn().
 					Err(err).
 					Str(LogAPIKeyID, apiKeyID).
@@ -501,6 +525,14 @@ func (ack *AckT) updateAPIKey(ctx context.Context,
 		ack.invalidateAPIKeys(ctx, zlog, toRetireAPIKeyIDs, apiKeyID)
 	}
 
+<<<<<<< HEAD
+=======
+	// remove API keys that are no longer being used by the agent
+	due := dueRetirementRecords(toRetireAPIKeyIDs, policyID, revisionIdx)
+	invalidateAPIKeys(ctx, zlog, primaryBulk, due, apiKeyID)
+	deleteRetiredSecrets(ctx, zlog, primaryBulk, due)
+
+>>>>>>> af3c26e (Check agent activity on primary bulker in updateAPIKey (#8570))
 	return nil
 }
 
