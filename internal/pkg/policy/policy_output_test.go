@@ -1217,7 +1217,7 @@ func TestPolicyOutputPrepareWithoutAPIKey(t *testing.T) {
 		logger := testlog.SetLogger(t)
 		bulker := ftesting.NewMockBulk()
 		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent1", mock.Anything, mock.Anything).
-			Return(errors.New(staleOutputMsg)).Once()
+			Return(errors.New(StaleOutputMsg)).Once()
 
 		agent := &model.Agent{
 			Id: "agent1",
