@@ -1553,6 +1553,79 @@ func TestHandleAckForPolicyChangeGatesRetirementOnAckedRevision(t *testing.T) {
 	})
 }
 
+func TestIsAgentActive(t *testing.T) {
+	errRead := errors.New("network down")
+	indexMissing := &es.ErrElastic{
+		Status: http.StatusNotFound,
+		Type:   "index_not_found_exception",
+		Reason: "no such index [.fleet-agents]",
+	}
+	shardFailed := &es.ErrElastic{
+		Status: http.StatusInternalServerError,
+		Type:   "failed_shard_exception",
+		Reason: "shard unavailable",
+	}
+
+	tests := []struct {
+		name    string
+		source  []byte
+		readErr error
+		want    bool
+	}{
+		{
+			name:   "enrolled agent is active",
+			source: []byte(`{"active":true}`),
+			want:   true,
+		},
+		{
+			name:   "unenrolled agent is inactive",
+			source: []byte(`{"active":false}`),
+			want:   false,
+		},
+		{
+			name:   "missing agent defaults to active",
+			source: nil,
+			want:   true,
+		},
+		{
+			name:    "agent defaults to active when agents index is missing",
+			readErr: indexMissing,
+			want:    true,
+		},
+		{
+			name:    "agent defaults to active on shard failure",
+			readErr: shardFailed,
+			want:    true,
+		},
+		{
+			name:    "agent defaults to active on transport error",
+			readErr: errRead,
+			want:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			var item *bulk.MgetResponseItem
+			readErr := tt.readErr
+			if readErr == nil {
+				if tt.source != nil {
+					item = &bulk.MgetResponseItem{Found: true, Source: tt.source}
+				} else {
+					readErr = es.ErrElasticNotFound
+				}
+			}
+			bulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+				Return(item, readErr)
+
+			got := isAgentActive(t.Context(), zerolog.Nop(), bulker, "agent-1")
+			assert.Equal(t, tt.want, got)
+			bulker.AssertExpectations(t)
+		})
+	}
+}
+
 func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 	// captureRemovedIDs records the IDs that agent update scripts remove from the default output.
 	captureRemovedIDs := func(t *testing.T, bulker *ftesting.MockBulk) *[]string {
@@ -1765,8 +1838,8 @@ func TestUpdateAPIKey(t *testing.T) {
 					if tt.agentActive {
 						source = []byte(`{"active":true}`)
 					}
-					primaryBulker.On("Search", mock.Anything, dl.FleetAgents, mock.Anything, mock.Anything).
-						Return(&es.ResultT{Hits: []es.HitT{{ID: "agent-1", Source: source}}}, nil)
+					primaryBulker.On("ReadRaw", mock.Anything, dl.FleetAgents, "agent-1", mock.Anything).
+						Return(&bulk.MgetResponseItem{Found: true, Source: source}, nil)
 				}
 			}
 

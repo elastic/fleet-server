@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -871,6 +872,25 @@ func TestReadRaw(t *testing.T) {
 			assert.Zero(t, bufLen)
 		})
 	}
+}
+
+func TestReadRawResponseBodyReadError(t *testing.T) {
+	errReadBody := errors.New("connection reset while reading body")
+	transport := performFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(iotest.ErrReader(errReadBody)),
+		}, nil
+	})
+	bulker := NewBulker(transport, nil, WithFlushInterval(time.Hour))
+	ctx := runBulker(t, bulker)
+
+	readCtx, cancelRead := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelRead()
+
+	item, err := bulker.ReadRaw(readCtx, ".fleet-agents", "agent-1", WithFlushAfter(1))
+	require.ErrorIs(t, err, errReadBody)
+	assert.Nil(t, item)
 }
 
 func TestReadRawBatch(t *testing.T) {

@@ -213,7 +213,7 @@ func (et *EnrollerT) _enroll(
 		vSpan, vCtx := apm.StartSpan(ctx, "checkEnrollmentID", "validate")
 		enrollmentID = *req.EnrollmentId
 		var err error
-		agent, err = dl.FindAgent(vCtx, et.bulker, dl.QueryAgentByEnrollmentID, dl.FieldEnrollmentID, enrollmentID,
+		agent, err = dl.FindAgentByEnrollmentID(vCtx, et.bulker, enrollmentID,
 			dl.WithBulkOpts(bulk.WithDedupeKey(enrollmentID, dl.FleetAgents)))
 		if err != nil {
 			if errors.Is(err, bulk.ErrEnrollDuplicate) {
@@ -482,12 +482,12 @@ func (et *EnrollerT) _checkAgent(ctx context.Context, zlog zerolog.Logger, agent
 	vSpan, vCtx := apm.StartSpan(ctx, "checkAgentID", "validate")
 	defer vSpan.End()
 
-	agent, err := dl.FindAgent(vCtx, et.bulker, dl.QueryAgentByID, dl.FieldID, agentID)
+	agent, err := dl.GetAgent(vCtx, et.bulker, agentID)
 	if err != nil {
 		zlog.Debug().Err(err).
 			Str("ID", agentID).
 			Msg("Agent with ID not found")
-		if !errors.Is(err, dl.ErrNotFound) && !strings.Contains(err.Error(), "no such index") {
+		if !errors.Is(err, dl.ErrNotFound) && !errors.Is(err, es.ErrIndexNotFound) {
 			return model.Agent{}, err
 		}
 		return model.Agent{}, nil
@@ -682,7 +682,7 @@ func createFleetAgent(ctx context.Context, bulker bulk.Bulk, id string, agent mo
 
 	if syncWrite {
 		// Sync path: write directly with refresh=wait_for so the document is immediately
-		// visible to any retry pod's FindAgent search, preventing ghost agents.
+		// visible to any retry pod's FindAgentByEnrollmentID search, preventing ghost agents.
 		//
 		// The ES client retries transient failures, including timeouts for create requests
 		// (es.WithRetryOnTimeoutForCreate). A timed-out write has an unknown outcome, so the

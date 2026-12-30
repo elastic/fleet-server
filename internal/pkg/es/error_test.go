@@ -207,7 +207,7 @@ func TestErrorTranslation(t *testing.T) {
 			0,
 		},
 		{
-			409,
+			http.StatusForbidden,
 			"shard restoring error",
 			[]byte("this will have shard_restoring_exception included"),
 			true,
@@ -216,7 +216,7 @@ func TestErrorTranslation(t *testing.T) {
 			0,
 		},
 		{
-			409,
+			http.StatusForbidden,
 			"detailed shard restoring error",
 			errorTinBytes(ErrorT{
 				Type:   "shard_restoring_exception",
@@ -262,6 +262,54 @@ func TestErrorTranslation(t *testing.T) {
 			noShardAvailableErrorType,
 			"No shard available for [get [.fleet-agents][agent-1]]",
 			http.StatusServiceUnavailable,
+		},
+		{
+			NoStatus,
+			"timeout without status maps to 429",
+			errorTinBytes(ErrorT{
+				Type:   "timeout_exception",
+				Reason: "request timed out",
+			}),
+			true,
+			timeoutErrorType,
+			"request timed out",
+			http.StatusTooManyRequests,
+		},
+		{
+			NoStatus,
+			"shard restoring without status maps to 403",
+			errorTinBytes(ErrorT{
+				Type:   "shard_restoring_exception",
+				Reason: "shard is being restored",
+			}),
+			true,
+			shardRestoringErrorType,
+			"shard is being restored",
+			http.StatusForbidden,
+		},
+		{
+			NoStatus,
+			"index closed without status maps to 400",
+			errorTinBytes(ErrorT{
+				Type:   "index_closed_exception",
+				Reason: "closed",
+			}),
+			true,
+			indexClosedErrorType,
+			"closed",
+			http.StatusBadRequest,
+		},
+		{
+			NoStatus,
+			"illegal argument without status maps to 400",
+			errorTinBytes(ErrorT{
+				Type:   "illegal_argument_exception",
+				Reason: "Ids can't be empty",
+			}),
+			true,
+			illegalArgumentErrorType,
+			"Ids can't be empty",
+			http.StatusBadRequest,
 		},
 		{
 			NoStatus,

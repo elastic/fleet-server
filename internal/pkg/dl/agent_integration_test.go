@@ -15,13 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/model"
 	ftesting "github.com/elastic/fleet-server/v7/internal/pkg/testing"
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
 )
 
-func TestFindAgent_NewModel(t *testing.T) {
+func TestGetAgent_NewModel(t *testing.T) {
 	ctx := testlog.SetLogger(t).WithContext(t.Context())
 
 	index, bulker := ftesting.SetupCleanIndex(ctx, t, FleetAgents)
@@ -56,12 +55,10 @@ func TestFindAgent_NewModel(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = bulker.Create(
-		ctx, index, agentID, body, bulk.WithRefresh())
+	_, err = bulker.Create(ctx, index, agentID, body)
 	require.NoError(t, err)
 
-	agent, err := FindAgent(
-		ctx, bulker, QueryAgentByID, FieldID, agentID, WithIndexName(index))
+	agent, err := GetAgent(ctx, bulker, agentID, WithIndexName(index))
 	require.NoError(t, err)
 
 	assert.Equal(t, agentID, agent.Id)

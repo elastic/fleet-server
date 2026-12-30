@@ -23,14 +23,9 @@ const (
 )
 
 var (
-	QueryAgentByAssessAPIKeyID = prepareAgentFindByAccessAPIKeyID()
-	QueryAgentByID             = prepareAgentFindByID()
-	QueryAgentByEnrollmentID   = prepareAgentFindByEnrollmentID()
+	queryAgentByAccessAPIKeyID = prepareAgentFindByAccessAPIKeyID()
+	queryAgentByEnrollmentID   = prepareAgentFindByEnrollmentID()
 )
-
-func prepareAgentFindByID() *dsl.Tmpl {
-	return prepareAgentFindByField(FieldID)
-}
 
 func prepareAgentFindByAccessAPIKeyID() *dsl.Tmpl {
 	return prepareAgentFindByField(FieldAccessAPIKeyID)
@@ -47,27 +42,34 @@ func prepareAgentFindByField(field string) *dsl.Tmpl {
 func GetAgent(ctx context.Context, bulker bulk.Bulk, agentID string, opt ...Option) (model.Agent, error) {
 	o := newOption(FleetAgents, opt...)
 	var agent model.Agent
-	data, err := bulker.ReadRaw(ctx, o.indexName, agentID)
+	data, err := bulker.ReadRaw(ctx, o.indexName, agentID, o.bulkOpts...)
 	if err != nil {
 		if errors.Is(err, es.ErrElasticNotFound) {
 			return model.Agent{}, ErrNotFound
-		} else {
-			return model.Agent{}, err
 		}
+		return model.Agent{}, fmt.Errorf("failed getting agent: %w", err)
 	}
 	err = json.Unmarshal(data.Source, &agent)
 	if err != nil {
-		return model.Agent{}, err
+		return model.Agent{}, fmt.Errorf("could not unmarshal ES document into model.Agent: %w", err)
 	}
 
 	agent.Id = agentID
 	agent.SeqNo = data.SeqNo
 	agent.Version = data.Version
 
-	return agent, err
+	return agent, nil
 }
 
-func FindAgent(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, name string, v any, opt ...Option) (model.Agent, error) {
+func FindAgentByEnrollmentID(ctx context.Context, bulker bulk.Bulk, enrollmentID string, opt ...Option) (model.Agent, error) {
+	return findAgent(ctx, bulker, queryAgentByEnrollmentID, FieldEnrollmentID, enrollmentID, opt...)
+}
+
+func FindAgentByAccessAPIKeyID(ctx context.Context, bulker bulk.Bulk, apiKeyID string, opt ...Option) (model.Agent, error) {
+	return findAgent(ctx, bulker, queryAgentByAccessAPIKeyID, FieldAccessAPIKeyID, apiKeyID, opt...)
+}
+
+func findAgent(ctx context.Context, bulker bulk.Bulk, tmpl *dsl.Tmpl, name string, v any, opt ...Option) (model.Agent, error) {
 	o := newOption(FleetAgents, opt...)
 	res, err := SearchWithOneParam(ctx, bulker, tmpl, o.indexName, name, v, o.bulkOpts...)
 	if err != nil {

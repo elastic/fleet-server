@@ -291,7 +291,7 @@ func (oa *OpAMPT) handleMessage(zlog zerolog.Logger, apiKey *apikey.APIKey) func
 }
 
 func (oa *OpAMPT) findEnrolledAgent(ctx context.Context, zlog zerolog.Logger, agentID string) (*model.Agent, error) {
-	agent, err := dl.FindAgent(ctx, oa.bulk, dl.QueryAgentByID, dl.FieldID, agentID)
+	agent, err := dl.GetAgent(ctx, oa.bulk, agentID)
 	if errors.Is(err, dl.ErrNotFound) {
 		return nil, nil
 	}

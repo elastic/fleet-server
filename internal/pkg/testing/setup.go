@@ -11,13 +11,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"testing"
 
 	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/elastic/go-ucfg/yaml"
 	"github.com/rs/xid"
-	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
@@ -111,14 +109,33 @@ func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index strin
 
 	cli := bulker.Client()
 
-	// Writes under test may not force a refresh, so make them visible to the
-	// delete-by-query below. Otherwise it sees stale doc versions and fails with
-	// a 409 version conflict. A missing index has nothing to refresh.
-	refresh, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(index), cli.Indices.Refresh.WithContext(ctx))
-	require.NoError(t, err, "could not refresh index %s", index)
-	defer refresh.Body.Close()
-	require.Falsef(t, refresh.IsError() && refresh.StatusCode != http.StatusNotFound,
-		"could not refresh index %s: %s", index, refresh.String())
+	// Writes under test do not always force a refresh. Refresh here so those
+	// writes are visible to DeleteByQuery. Otherwise DeleteByQuery sees stale
+	// document versions and fails with 409 Conflict or misses unrefreshed docs.
+	refreshRes, err := cli.Indices.Refresh(
+		cli.Indices.Refresh.WithContext(ctx),
+		cli.Indices.Refresh.WithIndex(index),
+	)
+	if err != nil {
+		t.Fatalf("could not clean index %s, refresh failed: %v", index, err)
+	}
+	defer refreshRes.Body.Close()
+
+	var refreshBody es.Response
+	if err := json.NewDecoder(refreshRes.Body).Decode(&refreshBody); err != nil {
+		t.Fatalf("could not decode ES refresh response for %s: %v", index, err)
+	}
+
+	// Elasticsearch does not return a top-level error for shard failures so check them first.
+	if refreshBody.Shards.Failed > 0 {
+		t.Fatalf("could not clean index %s, refresh reported %d failed shards: %s", index, refreshBody.Shards.Failed, refreshBody.Shards.Failures)
+	}
+
+	if refreshRes.IsError() {
+		if err := es.TranslateError(refreshRes.StatusCode, refreshBody.Error); err != nil && !errors.Is(err, es.ErrIndexNotFound) {
+			t.Fatalf("could not clean index %s, refresh returned an error: %v", index, err)
+		}
+	}
 
 	res, err := cli.DeleteByQuery([]string{index}, bytes.NewReader(query),
 		cli.DeleteByQuery.WithContext(ctx),
