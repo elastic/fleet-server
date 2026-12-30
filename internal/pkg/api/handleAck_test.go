@@ -1089,51 +1089,40 @@ func TestInvalidateAPIKeysResolveOutputSecrets(t *testing.T) {
 	remoteBulker.AssertExpectations(t)
 }
 
-// readSecretsBulk records the requested secret IDs and fails if an input secret is read.
-type readSecretsBulk struct {
+// failingSecretsBulk fails every secret read.
+type failingSecretsBulk struct {
 	*ftesting.MockBulk
-	read [][]string
 }
 
-func (b *readSecretsBulk) ReadSecrets(ctx context.Context, ids []string) (map[string]string, error) {
-	b.read = append(b.read, ids)
-	if slices.Contains(ids, "input-secret") {
-		return nil, errors.New("internal server error")
-	}
-	return b.MockBulk.ReadSecrets(ctx, ids)
+func (b *failingSecretsBulk) ReadSecrets(context.Context, []string) (map[string]string, error) {
+	return nil, errors.New("internal server error")
 }
 
-// Only the secrets referenced by the remote output are read, so a failing input secret does not
-// block reaching the remote cluster.
-func TestInvalidateAPIKeysResolvesOnlyOutputSecrets(t *testing.T) {
+// The primary cluster only stores a copy of a remote output's key and cannot revoke it, so if the
+// remote output's secrets cannot be read the output is skipped and its keys are not reported as
+// invalidated.
+func TestInvalidateAPIKeysSkipsRemoteOutputWhenSecretsFail(t *testing.T) {
 	toRetire := []model.ToRetireAPIKeyIdsItems{{
 		ID:     "toRetire1",
 		Output: "remote1",
 	}}
 
-	remoteBulker := ftesting.NewMockBulk()
-	remoteBulker.On("APIKeyInvalidate", mock.Anything, []string{"toRetire1"}).Return([]string{"toRetire1"}, nil).Once()
-
-	bulker := &readSecretsBulk{MockBulk: ftesting.NewMockBulk()}
+	bulker := &failingSecretsBulk{MockBulk: ftesting.NewMockBulk()}
 	bulker.On("GetBulker", "remote1").Return(nil)
 	bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{
 		Hits: []es.HitT{{
 			Source: []byte(`{"data":{
 				"outputs":{"remote1":{"type":"remote_elasticsearch","hosts":["https://remote:9200"],"secrets":{"service_token":{"id":"token-secret"}}}},
-				"inputs":[{"type":"input1","password":"$co.elastic.secret{input-secret}"}],
-				"secret_references":[{"id":"token-secret"},{"id":"input-secret"}]
+				"secret_references":[{"id":"token-secret"}]
 			}}`),
 		}}}, nil).Once()
-	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote1", mock.MatchedBy(func(outputs map[string]map[string]any) bool {
-		return outputs["remote1"]["service_token"] == "token-secret_value"
-	})).Return(remoteBulker, false, nil).Once()
 
 	invalidated := invalidateAPIKeys(context.Background(), testlog.SetLogger(t), bulker, toRetire, "")
 
-	assert.Equal(t, []string{"toRetire1"}, invalidated)
-	assert.Equal(t, [][]string{{"token-secret"}}, bulker.read)
+	assert.Empty(t, invalidated)
 	bulker.AssertExpectations(t)
-	remoteBulker.AssertExpectations(t)
+	bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
+	bulker.AssertNotCalled(t, "CreateAndGetBulker", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 // TODO: Will be done by https://github.com/elastic/fleet-server/issues/8410
