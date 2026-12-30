@@ -1,0 +1,14 @@
+kind: breaking-change
+summary: Change Fleet Server Go API types for policy permissions and pipelines
+description: >-
+  The Fleet Server Go API client now exposes policy output permissions as raw JSON bytes and uses a
+  named pipeline type for OpenTelemetry service pipelines. The HTTP JSON payload format stays
+  unchanged.
+impact: >-
+  Go code that imports the Fleet Server API client module and reads or writes policy output
+  permissions as a map or constructs OpenTelemetry service pipeline maps with an anonymous struct
+  fails to compile.
+action: >-
+  Update Go consumers of the Fleet Server API client to handle policy output permissions as raw
+  JSON and use the named OpenTelemetry pipeline type when constructing pipeline maps.
+component: fleet-server
