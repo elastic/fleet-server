@@ -11,11 +11,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/elastic/go-ucfg/yaml"
 	"github.com/rs/xid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
@@ -108,6 +110,15 @@ func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index strin
 	}
 
 	cli := bulker.Client()
+
+	// Writes under test may not force a refresh, so make them visible to the
+	// delete-by-query below. Otherwise it sees stale doc versions and fails with
+	// a 409 version conflict. A missing index has nothing to refresh.
+	refresh, err := cli.Indices.Refresh(cli.Indices.Refresh.WithIndex(index), cli.Indices.Refresh.WithContext(ctx))
+	require.NoError(t, err, "could not refresh index %s", index)
+	defer refresh.Body.Close()
+	require.Falsef(t, refresh.IsError() && refresh.StatusCode != http.StatusNotFound,
+		"could not refresh index %s: %s", index, refresh.String())
 
 	res, err := cli.DeleteByQuery([]string{index}, bytes.NewReader(query),
 		cli.DeleteByQuery.WithContext(ctx),
