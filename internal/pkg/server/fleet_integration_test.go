@@ -1615,7 +1615,7 @@ func Test_SmokeTest_Verify_v85Migrate(t *testing.T) {
 	require.Falsef(t, ok, "expected response to have no errors attribute, errors are present: %+v", ackObj)
 
 	// Update agent doc to have output key == ""
-	agent, err := dl.FindAgent(ctx, srv.bulker, dl.QueryAgentByID, dl.FieldID, resp.Item.Id)
+	agent, err := dl.GetAgent(ctx, srv.bulker, resp.Item.Id)
 	require.NoError(t, err)
 	outputNames := make([]string, 0, len(agent.Outputs))
 	for name := range agent.Outputs {

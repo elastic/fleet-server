@@ -1,0 +1,9 @@
+kind: enhancement
+summary: Stop forcing Elasticsearch refreshes on output API key updates to .fleet-agents
+description: |
+  Output API key create, update, retire and OTLP preparation writes to
+  .fleet-agents no longer pass refresh=true. Fleet Server reads agent
+  documents by ID (realtime), so immediate search visibility is not needed,
+  and forced refreshes saturate the system_write thread pool under load.
+component: fleet-server
+issue: https://github.com/elastic/fleet-server/issues/8458
