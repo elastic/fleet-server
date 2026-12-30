@@ -584,11 +584,6 @@ ctx._source['outputs'][params.output_name].%s=params.%s;`, field, field)
 	return painlessScriptBody(source.String(), params)
 }
 
-// retireRemovedOutputScript moves the removed output's retirement records onto the surviving
-// output and removes the removed output's entry. Records are read from the stored document, so
-// records removed earlier in the same check-in are not copied back. If the entry is already
-// gone the update is a noop. If the stored api_key_id no longer matches the in memory active key,
-// the script fails so the policy is not delivered. Will be retried on the next check-in.
 const retireRemovedOutputScript = `
 def outputs = ctx._source['outputs'];
 if (outputs == null) { ctx.op = 'noop'; return; }
@@ -613,9 +608,9 @@ if (hasStoredKey && !ids.contains(storedKeyID)) { records.add(params.active); }
 outputs.remove(params.removed_output_name);
 `
 
-// renderRetireRemovedOutputPainlessScript renders a single update that retires removedOutputName
-// onto survivingOutputName, see [retireRemovedOutputScript]. active is the record for the removed
-// output's active API key, or nil if it has none.
+// It removes the output from the agent doc and parks the retirement records onto the surviving output.
+// If the stored API key ID no longer matches the in memory active key, the script fails so the policy is not delivered.
+// Will be retried on the next check-in.
 func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputName string, active *model.ToRetireAPIKeyIdsItems) ([]byte, error) {
 	return painlessScriptBody(retireRemovedOutputScript, map[string]any{
 		"output_name":         survivingOutputName, //nolint:goconst // Painless script parameter name
@@ -626,10 +621,6 @@ func renderRetireRemovedOutputPainlessScript(survivingOutputName, removedOutputN
 
 const StaleOutputMsg = "output API key changed since the agent was read"
 
-// retireActiveKeyScript parks params.record on the output and clears its active key fields. If
-// the entry is already gone the update is a noop. If the stored api_key_id no longer matches the
-// retired key, another request replaced the key after the agent was read: the script fails so the
-// newer key is not cleared without being parked, and the next check-in prepares the policy again.
 const retireActiveKeyScript = `
 def outputs = ctx._source['outputs'];
 if (outputs == null) { ctx.op = 'noop'; return; }
@@ -647,8 +638,10 @@ output.put('` + dl.FieldPolicyOutputAPIKey + `', '');
 output.put('` + dl.FieldPolicyOutputPermissionsHash + `', '');
 `
 
-// renderRetireActiveKeyPainlessScript renders a single update that parks record, the retirement
-// record of outputName's active API key, and clears the active key fields, see [retireActiveKeyScript].
+// If only the type of the output changed (e.g. elasticsearch to logstash), we park the output's
+// current API key for retirement and clear its active key fields.
+// If the stored API key ID no longer matches the in memory active key, the script fails so the policy is not delivered.
+// Will be retried on the next check-in.
 func renderRetireActiveKeyPainlessScript(outputName string, record model.ToRetireAPIKeyIdsItems) ([]byte, error) {
 	return painlessScriptBody(retireActiveKeyScript, map[string]any{
 		"output_name": outputName,

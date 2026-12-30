@@ -2593,8 +2593,8 @@ func TestProcessPolicyRemoteESServiceTokenSecretPaths(t *testing.T) {
 	assert.Equal(t, policy.OutputTypeElasticsearch, remotePolicy["type"])
 }
 
-// TestProcessPolicyStopsWhenOutputAPIKeyChanged ensures the policy is not delivered when the stored API key changed, e.g. because another request replaced the stored key after
-// the agent was read. The next check-in prepares the policy again from the stored agent doc.
+// This test ensures that we stop preparing the policy in case we find that the stored output API key has changed since the agent was read.
+// It is prepared again on next check-in.
 func TestProcessPolicyStopsWhenOutputAPIKeyChanged(t *testing.T) {
 	const policyPayload = `{
 		"id": "policy1",

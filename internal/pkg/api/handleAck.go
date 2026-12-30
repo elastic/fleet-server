@@ -1084,9 +1084,7 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 	return invalidated
 }
 
-// resolveOutputSecrets replaces the secret references in the named output of the policy, such as a
-// remote Elasticsearch service_token, with their values. Outputs that are not remote Elasticsearch
-// are left untouched.
+// resolves output secrets for remote Elasticsearch outputs.
 func resolveOutputSecrets(ctx context.Context, bulker bulk.Bulk, outputPolicy *model.Policy, outputName string) error {
 	output := outputPolicy.Data.Outputs[outputName]
 	if output[policy.FieldOutputType] != policy.OutputTypeRemoteElasticsearch {
