@@ -371,7 +371,7 @@ func TestEnrollWithAgentIDExistingActive(t *testing.T) {
 		&bulk.MgetResponseItem{Found: true, Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
-	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKey{
 			ID:  "1234",
@@ -435,7 +435,7 @@ func TestEnrollWithAgentIDExistingPendingUninstallClearsPending(t *testing.T) {
 		&bulk.MgetResponseItem{Found: true, Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
-	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKey{ID: "1234", Key: "1234"}, nil)
 	bulker.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -491,7 +491,7 @@ func TestEnrollWithAgentIDExistingActive_VersionedPolicy(t *testing.T) {
 		&bulk.MgetResponseItem{Found: true, Source: []byte(source)}, nil)
 	bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKeyMetadata{ID: "1234"}, nil)
-	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 	bulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 		&apikey.APIKey{
 			ID:  "1234",
@@ -587,7 +587,7 @@ func TestEnrollWithAgentIDExistingActive_UpgradedAt(t *testing.T) {
 				bulker.On("ReadRaw", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
 					&bulk.MgetResponseItem{Found: true, Source: []byte(source)}, nil)
 				bulker.On("APIKeyRead", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&apikey.APIKeyMetadata{ID: "1234"}, nil)
-				bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+				bulker.On("APIKeyInvalidate", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 			} else {
 				enrollmentID := "enrollment-123"
 				req = &EnrollRequest{

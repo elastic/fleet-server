@@ -330,6 +330,49 @@ func TestProcessOutputSecret(t *testing.T) {
 	}
 }
 
+func TestOutputSecretIDs(t *testing.T) {
+	tests := []struct {
+		name       string
+		outputJSON string
+		expectIDs  []string
+	}{
+		{
+			name:       "Output without secrets",
+			outputJSON: `{"password": "test"}`,
+			expectIDs:  nil,
+		},
+		{
+			name:       "Path secrets",
+			outputJSON: `{"secrets": {"service_token": {"id": "token"}, "ssl": {"key": {"id": "sslkey"}}}}`,
+			expectIDs:  []string{"token", "sslkey"},
+		},
+		{
+			name:       "Inline secrets in nested maps and slices",
+			outputJSON: `{"service_token": "$co.elastic.secret{token}", "ssl": {"certificates": ["$co.elastic.secret{cert1}", "plain"]}}`,
+			expectIDs:  []string{"token", "cert1"},
+		},
+		{
+			name:       "Multiple inline secrets in one value",
+			outputJSON: `{"auth": "$co.elastic.secret{user}:$co.elastic.secret{pass}"}`,
+			expectIDs:  []string{"user", "pass"},
+		},
+		{
+			name:       "Path and inline secrets",
+			outputJSON: `{"secrets": {"service_token": {"id": "token"}}, "password": "$co.elastic.secret{password}"}`,
+			expectIDs:  []string{"token", "password"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := smap.Parse([]byte(tc.outputJSON))
+			require.NoError(t, err)
+
+			assert.ElementsMatch(t, tc.expectIDs, OutputSecretIDs(output))
+		})
+	}
+}
+
 func TestParseSecretReference(t *testing.T) {
 	tests := []struct {
 		name       string

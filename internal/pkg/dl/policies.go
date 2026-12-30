@@ -277,8 +277,8 @@ func QueryOutputFromPolicy(ctx context.Context, bulker bulk.Bulk, outputName str
 		}
 		return nil, err
 	}
-	var policy model.Policy
 	for _, hit := range res.Hits {
+		var policy model.Policy
 		err = hit.Unmarshal(&policy)
 		if err != nil {
 			return nil, err

@@ -167,9 +167,10 @@ func (m *MockBulk) APIKeyAuth(ctx context.Context, key bulk.APIKey) (*bulk.Secur
 	return v, args.Error(1)
 }
 
-func (m *MockBulk) APIKeyInvalidate(ctx context.Context, ids ...string) error {
+func (m *MockBulk) APIKeyInvalidate(ctx context.Context, ids ...string) ([]string, error) {
 	args := m.Called(ctx, ids)
-	return args.Error(0)
+	v, _ := args.Get(0).([]string)
+	return v, args.Error(1)
 }
 
 func (m *MockBulk) APIKeyUpdate(ctx context.Context, id, outputPolicyHash string, roles []byte) error {

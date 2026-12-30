@@ -74,11 +74,13 @@ func (b *Bulker) APIKeyRead(ctx context.Context, id string, withOwner bool) (*AP
 	return apikey.Read(ctx, b.Client(), id, withOwner)
 }
 
-func (b *Bulker) APIKeyInvalidate(ctx context.Context, ids ...string) error {
+// APIKeyInvalidate invalidates the given API keys and returns the IDs of the keys that the
+// cluster found and invalidated, including keys that were already invalidated.
+func (b *Bulker) APIKeyInvalidate(ctx context.Context, ids ...string) ([]string, error) {
 	span, ctx := apm.StartSpan(ctx, "invalidateAPIKey", "auth")
 	defer span.End()
 	if err := b.apikeyLimit.Acquire(ctx, 1); err != nil {
-		return err
+		return nil, err
 	}
 	defer b.apikeyLimit.Release(1)
 

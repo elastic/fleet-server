@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/Pallinder/go-randomdata v1.2.0
-	github.com/cenkalti/backoff/v7 v7.0.3
+	github.com/cenkalti/backoff/v7 v7.1.5
 	github.com/dgraph-io/ristretto/v2 v2.4.2
 	github.com/docker/go-units v0.5.0
 	github.com/elastic/beats/v7 v7.0.0-alpha2.0.20261123204423-67f7497b6db0

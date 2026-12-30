@@ -17,12 +17,12 @@ import (
 	"github.com/elastic/fleet-server/v7/internal/pkg/es"
 )
 
-// Invalidate invalidates the provided API keys by ID. Any key absent from both
-// invalidated_api_keys and previously_invalidated_api_keys in the ES response is
-// logged as a warning (key not found in ES). Previously-invalidated keys are
-// silently accepted — no warning is emitted for them. Returns an error if ES
-// reports a non-zero error_count.
-func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string) error {
+// Invalidate invalidates the provided API keys by ID and returns the IDs that ES
+// reported in invalidated_api_keys or previously_invalidated_api_keys. ES does not
+// fail for keys it doesn't have, so any key absent from both lists is not returned
+// and is logged as a warning (key not found in ES). Returns an error, along with the
+// IDs that were invalidated, if ES reports a non-zero error_count.
+func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string) ([]string, error) {
 
 	payload := struct {
 		IDs   []string `json:"ids,omitempty"`
@@ -34,7 +34,7 @@ func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string
 
 	body, err := json.Marshal(&payload)
 	if err != nil {
-		return fmt.Errorf("InvalidateAPIKey: %w", err)
+		return nil, fmt.Errorf("InvalidateAPIKey: %w", err)
 	}
 
 	opts := []func(*esapi.SecurityInvalidateAPIKeyRequest){
@@ -46,12 +46,12 @@ func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string
 		opts...,
 	)
 	if err != nil {
-		return fmt.Errorf("InvalidateAPIKey: %w", err)
+		return nil, fmt.Errorf("InvalidateAPIKey: %w", err)
 	}
 	defer res.Body.Close()
 
 	if res.IsError() {
-		return fmt.Errorf("fail InvalidateAPIKey: %w", es.TranslateError(res.StatusCode, nil))
+		return nil, fmt.Errorf("fail InvalidateAPIKey: %w", es.TranslateError(res.StatusCode, nil))
 	}
 
 	var result struct {
@@ -60,7 +60,7 @@ func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string
 		ErrorCount                   int      `json:"error_count"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
-		return fmt.Errorf("InvalidateAPIKey decode: %w", err)
+		return nil, fmt.Errorf("InvalidateAPIKey decode: %w", err)
 	}
 
 	// Build a set of IDs that ES acted on (newly or previously invalidated).
@@ -71,15 +71,18 @@ func Invalidate(ctx context.Context, client *elasticsearch.Client, ids ...string
 	for _, id := range result.PreviouslyInvalidatedAPIKeys {
 		actioned[id] = struct{}{}
 	}
+	invalidated := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if _, ok := actioned[id]; !ok {
 			zerolog.Ctx(ctx).Warn().Str("api_key.id", id).Msg("API key not found during invalidation; it may have already expired")
+			continue
 		}
+		invalidated = append(invalidated, id)
 	}
 
 	if result.ErrorCount > 0 {
-		return fmt.Errorf("InvalidateAPIKey: ES reported %d error(s) invalidating keys", result.ErrorCount)
+		return invalidated, fmt.Errorf("InvalidateAPIKey: ES reported %d error(s) invalidating keys", result.ErrorCount)
 	}
 
-	return nil
+	return invalidated, nil
 }
