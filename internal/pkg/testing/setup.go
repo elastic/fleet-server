@@ -125,7 +125,7 @@ func CleanIndex(ctx context.Context, t *testing.T, bulker bulk.Bulk, index strin
 	if err := json.NewDecoder(refreshRes.Body).Decode(&refreshBody); err != nil {
 		t.Fatalf("could not decode ES refresh response for %s: %v", index, err)
 	}
-	
+
 	// Elasticsearch does not return a top-level error for shard failures so check them first.
 	if refreshBody.Shards.Failed > 0 {
 		t.Fatalf("could not clean index %s, refresh reported %d failed shards: %s", index, refreshBody.Shards.Failed, refreshBody.Shards.Failures)
