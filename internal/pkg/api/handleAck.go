@@ -1055,7 +1055,7 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			} else if err = resolveOutputSecrets(ctx, bulk, outputPolicy, outputName); err != nil {
 				// Only remote Elasticsearch outputs have secrets to resolve. The primary cluster only
 				// stores a copy of their keys and cannot revoke them, so the keys are kept for a retry.
-				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Failed to read output secrets, skipping API key invalidation for this output")
+				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Failed to read output secrets, skipping API key invalidation, so output API keys may remain orphaned")
 				continue
 			} else {
 				outputBulk, _, err = bulk.CreateAndGetBulker(ctx, zlog, outputName, outputPolicy.Data.Outputs)

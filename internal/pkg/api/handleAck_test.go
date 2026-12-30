@@ -1666,14 +1666,20 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 				}}}, nil).Once()
 			bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "es1", mock.Anything).Return(nil, false, errors.New("no service token"))
 			bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1"}).Return(tc.confirmedIDs, nil).Once()
-			removedIDs := captureRemovedIDs(t, bulker)
+			removedIDs := &[]string{}
+			if len(tc.wantRemovedIDs) > 0 {
+				removedIDs = captureRemovedIDs(t, bulker)
+			}
 
 			toRetire := []model.ToRetireAPIKeyIdsItems{{ID: "key1", Output: "es1", OutputType: policy.OutputTypeElasticsearch}}
 			err := updateAPIKey(context.Background(), testlog.SetLogger(t), bulker, "agent1", "policy1", 1, "", "", toRetire, "default")
 			require.NoError(t, err)
 
-			assert.Equal(t, tc.wantRemovedIDs, *removedIDs)
+			assert.ElementsMatch(t, tc.wantRemovedIDs, *removedIDs)
 			bulker.AssertExpectations(t)
+			if len(tc.wantRemovedIDs) == 0 {
+				bulker.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			}
 		})
 	}
 }
