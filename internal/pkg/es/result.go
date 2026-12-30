@@ -135,10 +135,11 @@ type Response struct {
 	Took     uint64 `json:"took"`
 	TimedOut bool   `json:"timed_out"`
 	Shards   struct {
-		Total      uint64 `json:"total"`
-		Successful uint64 `json:"successful"`
-		Skipped    uint64 `json:"skipped"`
-		Failed     uint64 `json:"failed"`
+		Total      uint64          `json:"total"`
+		Successful uint64          `json:"successful"`
+		Skipped    uint64          `json:"skipped"`
+		Failed     uint64          `json:"failed"`
+		Failures   json.RawMessage `json:"failures,omitempty"`
 	} `json:"_shards"`
 	Hits         HitsT                  `json:"hits"`
 	Aggregations map[string]Aggregation `json:"aggregations,omitempty"`
