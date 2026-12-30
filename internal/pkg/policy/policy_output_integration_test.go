@@ -550,7 +550,7 @@ func TestPolicyOutputOTLPPrepareRealES(t *testing.T) {
 		assert.Equal(t, oldSecretID, out.ToRetireAPIKeyIds[0].SecretID)
 
 		// Agent doc: entry persists with the retirement record and cleared active fields.
-		got, err := dl.FindAgent(ctx, bulker, dl.QueryAgentByID, dl.FieldID, agentID, dl.WithIndexName(index))
+		got, err := dl.GetAgent(ctx, bulker, agentID, dl.WithIndexName(index))
 		require.NoError(t, err)
 		require.Contains(t, got.Outputs, outputName, "agent doc must still carry the entry")
 		docOut := got.Outputs[outputName]
