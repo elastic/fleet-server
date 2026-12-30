@@ -222,7 +222,7 @@ func TestConfig(t *testing.T) {
 		}
 		expected.Inputs[0].Server.Limits = generateServerLimits(2500)
 		t.Log("After expect")
-		assert.EqualExportedValues(t, expected, *cfg)
+		assert.EqualExportedValues(t, &expected, cfg)
 
 	})
 }
@@ -230,7 +230,7 @@ func TestConfig(t *testing.T) {
 func TestLoadStandaloneAgentMetadata(t *testing.T) {
 	t.Run("generates agent id", func(t *testing.T) {
 		cfg := &Config{}
-		cfg.LoadStandaloneAgentMetadata()
+		require.NoError(t, cfg.LoadStandaloneAgentMetadata())
 		assert.Len(t, cfg.Fleet.Agent.ID, 36)
 		_, err := uuid.FromString(cfg.Fleet.Agent.ID)
 		assert.NoError(t, err)
@@ -517,14 +517,14 @@ func defaultCache() Cache {
 	log := zerolog.Nop()
 	var d Cache
 	d.InitDefaults()
-	d.LoadLimits(loadLimits(&log, 0))
+	d.LoadLimits(loadLimits(&log, &Input{}))
 	return d
 }
 
 func generateCache(maxAgents int) Cache {
 	log := zerolog.Nop()
 	var d Cache
-	d.LoadLimits(loadLimits(&log, maxAgents))
+	d.LoadLimits(loadLimits(&log, &Input{Server: Server{Limits: ServerLimits{MaxAgents: maxAgents}}}))
 	return d
 }
 
@@ -532,7 +532,7 @@ func generateServerLimits(maxAgents int) ServerLimits {
 	log := zerolog.Nop()
 	var d ServerLimits
 	d.MaxAgents = maxAgents
-	d.LoadLimits(loadLimits(&log, maxAgents))
+	d.LoadLimits(loadLimits(&log, &Input{Server: Server{Limits: ServerLimits{MaxAgents: maxAgents}}}))
 	return d
 }
 
@@ -573,7 +573,7 @@ func defaultServer() Server {
 	log := zerolog.Nop()
 	var d Server
 	d.InitDefaults()
-	d.Limits.LoadLimits(loadLimits(&log, 0))
+	d.Limits.LoadLimits(loadLimits(&log, &Input{}))
 	return d
 }
 

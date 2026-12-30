@@ -169,6 +169,9 @@ type (
 		// EnableOpAMP controls whether the OpAMP endpoint is enabled. Defaults to true.
 		EnableOpAMP bool `config:"enable_opamp"`
 
+		// LimitsFromMemory configures the calculation of the server limits from the available memory.
+		LimitsFromMemory LimitsFromMemoryConfig `config:"limits_from_memory"`
+
 		// GracefulForceUnenroll configures the three-step escalation applied to agents that
 		// check in with an invalid or disabled API key.
 		GracefulForceUnenroll GracefulForceUnenrollConfig `config:"graceful_force_unenroll"`
@@ -191,6 +194,11 @@ type (
 		// Hidden escape hatch for specific support cases; agents newer than Fleet Server are not a supported
 		// configuration, and Fleet Server will ignore fields and action types it does not know about.
 		MaxAgentVersion AgentVersionLimit `config:"_max_agent_version"`
+	}
+
+	// LimitsFromMemoryConfig controls automatic sizing when max_agents is zero.
+	LimitsFromMemoryConfig struct {
+		Enabled bool `config:"enabled"`
 	}
 
 	// EvaluateConditionsConfig selects the input conditions Fleet Server evaluates.
