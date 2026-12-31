@@ -891,7 +891,7 @@ func TestPolicyRemoteESOutputPrepare(t *testing.T) {
 		assert.Equal(t, wantAPIKey.Agent(), gotOutput.APIKey)
 		assert.Equal(t, wantAPIKey.ID, gotOutput.APIKeyID)
 		assert.Equal(t, output.Role.Sha2, gotOutput.PermissionsHash)
-		assert.Equal(t, OutputTypeElasticsearch, gotOutput.Type) // remote_elasticsearch is normalized to elasticsearch on write
+		assert.Equal(t, OutputTypeRemoteElasticsearch, gotOutput.Type) // the agent doc records the real type, the agent policy is normalized below
 
 		assert.Equal(t, OutputTypeElasticsearch, policyMap["test output"]["type"])
 		assert.Empty(t, policyMap["test output"]["service_token"])
@@ -1015,8 +1015,71 @@ type agentUpdateScript struct {
 			Active            *model.ToRetireAPIKeyIdsItems `json:"active"`
 			Record            *model.ToRetireAPIKeyIdsItems `json:"record"`
 			ToRetire          *model.ToRetireAPIKeyIdsItems `json:"to_retire_api_key_ids"`
+			Type              string                        `json:"type"`
 		} `json:"params"`
 	} `json:"script"`
+}
+
+// TestPolicyOutputPrepareRecordsRemoteESType verifies that a newly minted remote Elasticsearch key
+// is written with the real output type, and that the retirement record of the key it replaces
+// carries the type that key was minted for, so ack can tell it apart from a local key.
+func TestPolicyOutputPrepareRecordsRemoteESType(t *testing.T) {
+	const prevSecretID = "secret1"
+	prevSecretRef := "$co.elastic.secret{" + prevSecretID + "}"
+	logger := testlog.SetLogger(t)
+	bulker := ftesting.NewMockBulk()
+	updates := captureAgentUpdates(t, bulker, "agent1")
+
+	newKey := bulk.APIKey{ID: "key2", Key: "new-key"}
+	outputBulker := ftesting.NewMockBulk()
+	outputBulker.On("APIKeyCreate", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(&newKey, nil).Once()
+	// hasConfigChanged forces a rotation of the existing key.
+	bulker.On("CreateAndGetBulker", mock.Anything, mock.Anything, "remote", mock.Anything).Return(outputBulker, true).Once()
+	bulker.On("Create", mock.Anything, dl.FleetOutputHealth, mock.Anything, mock.Anything, mock.Anything).Return("", nil)
+	bulker.On("WriteSecret", mock.Anything, newKey.Agent()).Return("secret2", nil).Once()
+
+	agent := &model.Agent{
+		Id: "agent1",
+		Outputs: map[string]*model.PolicyOutput{
+			"remote": {
+				APIKey:          prevSecretRef,
+				APIKeyID:        "key1",
+				PermissionsHash: "hash",
+				Type:            OutputTypeRemoteElasticsearch,
+			},
+		},
+	}
+	output := Output{
+		Name:        "remote",
+		Type:        OutputTypeRemoteElasticsearch,
+		Role:        &RoleT{Sha2: "hash", Raw: TestPayload},
+		PolicyID:    "policy1",
+		RevisionIdx: 4,
+	}
+	outputMap := map[string]map[string]any{
+		"remote": {"type": OutputTypeRemoteElasticsearch, "hosts": []any{"https://new:9200"}, "service_token": "token"},
+	}
+
+	require.NoError(t, output.Prepare(t.Context(), logger, bulker, agent, outputMap))
+
+	require.Len(t, *updates, 1)
+	params := (*updates)[0].Script.Params
+	assert.Equal(t, OutputTypeRemoteElasticsearch, params.Type)
+	require.NotNil(t, params.ToRetire)
+	assert.Equal(t, model.ToRetireAPIKeyIdsItems{
+		ID:          "key1",
+		RetiredAt:   params.ToRetire.RetiredAt,
+		Output:      "remote",
+		OutputType:  OutputTypeRemoteElasticsearch,
+		PolicyID:    "policy1",
+		RevisionIdx: 4,
+		SecretID:    prevSecretID,
+	}, *params.ToRetire)
+
+	got := agent.Outputs["remote"]
+	assert.Equal(t, "key2", got.APIKeyID)
+	assert.Equal(t, OutputTypeRemoteElasticsearch, got.Type)
 }
 
 func captureAgentUpdates(t *testing.T, bulker *ftesting.MockBulk, agentID string) *[]agentUpdateScript {

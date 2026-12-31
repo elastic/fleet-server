@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/rs/zerolog"
 
+	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
@@ -1125,6 +1126,94 @@ func TestInvalidateAPIKeysSkipsRemoteOutputWhenSecretsFail(t *testing.T) {
 	bulker.AssertNotCalled(t, "CreateAndGetBulker", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
+// Keys recorded as remote_elasticsearch are not on the primary cluster, so when their cluster cannot
+// be reached they are kept for a retry instead of being tried on the primary cluster.
+func TestInvalidateAPIKeysRemoteESKeysSkipPrimaryFallback(t *testing.T) {
+	toRetire := []model.ToRetireAPIKeyIdsItems{{
+		ID:         "remoteKey1",
+		Output:     "remote1",
+		OutputType: policy.OutputTypeRemoteElasticsearch,
+	}}
+
+	for _, tc := range []struct {
+		name string
+		hits []es.HitT
+	}{
+		{name: "output not found in policies"},
+		{name: "output is no longer remote elasticsearch", hits: []es.HitT{{
+			Source: []byte(`{"data":{"outputs":{"remote1":{"type":"logstash","hosts":["logstash:5044"]}}}}`),
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bulker := ftesting.NewMockBulk()
+			bulker.On("GetBulker", "remote1").Return(nil)
+			bulker.On("Search", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&es.ResultT{Hits: tc.hits}, nil).Once()
+
+			invalidated := invalidateAPIKeys(t.Context(), testlog.SetLogger(t), bulker, toRetire, "")
+
+			assert.Empty(t, invalidated)
+			bulker.AssertExpectations(t)
+			bulker.AssertNotCalled(t, "CreateAndGetBulker", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// Elasticsearch deletes invalidated keys after a retention period and then reports them in neither
+// invalidated_api_keys nor previously_invalidated_api_keys. A key that no longer exists on the
+// primary cluster is treated as invalidated; a key that exists or cannot be read is not.
+func TestInvalidateAPIKeysTreatsMissingKeysAsInvalidated(t *testing.T) {
+	ids := []string{"confirmed", "missing", "exists", "unauthorized"}
+
+	t.Run("primary cluster", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("APIKeyInvalidate", mock.Anything, ids).Return([]string{"confirmed"}, nil).Once()
+		bulker.On("APIKeyRead", mock.Anything, "missing").Return(nil, fmt.Errorf("404: %w", apikey.ErrAPIKeyDoesNotExist)).Once()
+		bulker.On("APIKeyRead", mock.Anything, "exists").Return(&bulk.APIKeyMetadata{ID: "exists"}, nil).Once()
+		bulker.On("APIKeyRead", mock.Anything, "unauthorized").Return(nil, fmt.Errorf("401: %w", apikey.ErrAPIKeyNotFound)).Once()
+
+		toRetire := make([]model.ToRetireAPIKeyIdsItems, 0, len(ids))
+		for _, id := range ids {
+			toRetire = append(toRetire, model.ToRetireAPIKeyIdsItems{ID: id})
+		}
+		invalidated := invalidateAPIKeys(t.Context(), testlog.SetLogger(t), bulker, toRetire, "")
+
+		assert.ElementsMatch(t, []string{"confirmed", "missing"}, invalidated)
+		bulker.AssertExpectations(t)
+	})
+
+	// The output's cluster may not be the one the key was created on, so a key missing there is
+	// not treated as invalidated.
+	t.Run("named output does not read keys", func(t *testing.T) {
+		remoteBulker := ftesting.NewMockBulk()
+		remoteBulker.On("APIKeyInvalidate", mock.Anything, ids).Return([]string{"confirmed"}, nil).Once()
+		bulker := ftesting.NewMockBulk()
+		bulker.On("GetBulker", "remote1").Return(remoteBulker)
+
+		toRetire := make([]model.ToRetireAPIKeyIdsItems, 0, len(ids))
+		for _, id := range ids {
+			toRetire = append(toRetire, model.ToRetireAPIKeyIdsItems{ID: id, Output: "remote1"})
+		}
+		invalidated := invalidateAPIKeys(t.Context(), testlog.SetLogger(t), bulker, toRetire, "")
+
+		assert.Equal(t, []string{"confirmed"}, invalidated)
+		bulker.AssertExpectations(t)
+		remoteBulker.AssertExpectations(t)
+		remoteBulker.AssertNotCalled(t, "APIKeyRead", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("failed invalidation does not read keys", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"missing"}).Return(nil, errors.New("unavailable")).Once()
+
+		invalidated := invalidateAPIKeys(t.Context(), testlog.SetLogger(t), bulker, []model.ToRetireAPIKeyIdsItems{{ID: "missing"}}, "")
+
+		assert.Empty(t, invalidated)
+		bulker.AssertExpectations(t)
+		bulker.AssertNotCalled(t, "APIKeyRead", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 // TODO: Will be done by https://github.com/elastic/fleet-server/issues/8410
 // TestInvalidateAPIKeysRemoteOutputChangedToLogstash covers a scenario where a remote ES output is changed to logstash output
 // and the bulker does not contain the remote client to it so we need to build it from the last remote ES config.
@@ -1631,10 +1720,11 @@ func TestUpdateAPIKeyRemovesRetiredRecords(t *testing.T) {
 		bulker.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
-	t.Run("keeps records whose key the cluster did not confirm", func(t *testing.T) {
+	t.Run("keeps records whose key the cluster did not confirm but still has", func(t *testing.T) {
 		bulker := ftesting.NewMockBulk()
 		bulker.On("GetBulker", "default").Return(nil)
 		bulker.On("APIKeyInvalidate", mock.Anything, []string{"key1", "key2"}).Return([]string{"key1"}, nil).Once()
+		bulker.On("APIKeyRead", mock.Anything, "key2").Return(&bulk.APIKeyMetadata{ID: "key2"}, nil).Once()
 		removedIDs := captureRemovedIDs(t, bulker)
 
 		toRetire := []model.ToRetireAPIKeyIdsItems{{ID: "key1"}, {ID: "key2"}}

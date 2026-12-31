@@ -1,0 +1,10 @@
+kind: bug-fix
+summary: Retry retiring output API keys and record the remote Elasticsearch output type
+description: >-
+  Output API keys that failed to be retired are now retried on check-ins where the agent's
+  policy revision has not changed, instead of only on the next policy change. A retired key that
+  no longer exists on the primary cluster is treated as invalidated. The agent document now
+  records remote_elasticsearch as the type of remote Elasticsearch output keys, so their retired
+  keys are no longer tried on the primary cluster when the remote cluster cannot be reached.
+component: fleet-server
+issue: https://github.com/elastic/fleet-server/issues/8561
