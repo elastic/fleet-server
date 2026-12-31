@@ -7,7 +7,6 @@
 package apikey
 
 import (
-	"errors"
 	"testing"
 
 	testlog "github.com/elastic/fleet-server/v7/internal/pkg/testing/log"
@@ -15,6 +14,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/gofrs/uuid/v5"
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
 )
 
 const testFleetRoles = `
@@ -89,9 +89,8 @@ func TestRead_noKey(t *testing.T) {
 
 	// Try to get the key that doesn't exist, expect ErrApiKeyNotFound
 	_, err = Read(ctx, es, "0000000000000", false)
-	if !errors.Is(err, ErrAPIKeyNotFound) {
-		t.Errorf("Unexpected error: %v", err)
-	}
+	assert.ErrorIs(t, err, ErrAPIKeyNotFound)
+	assert.ErrorIs(t, err, ErrAPIKeyDoesNotExist)
 }
 
 func TestCreateAPIKeyWithMetadata(t *testing.T) {

@@ -1780,9 +1780,9 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 
 	// Update API keys if the policy has changed, or if the revision differs.
 	if policyID != agent.AgentPolicyID || revisionIDX != agent.PolicyRevisionIdx {
-		// Retirement is gated on the revision the agent reports it is running, not on
-		// revisionIDX (which may have been reset to RevisionForce above) nor on the
-		// agent doc's policy_revision_idx (which lags behind buffered check-in writes).
+		// Retirement is gated on the revision the agent reported in this request (reportedRev).
+		// revisionIDX cannot be used because it may have been reset to RevisionForce above, and the
+		// agent doc's policy_revision_idx cannot be used because it lags behind buffered check-in writes.
 		reportedRev := *req.PolicyRevisionIdx
 		for outputName, output := range agent.Outputs {
 			if output.APIKeyID == "" && len(output.ToRetireAPIKeyIds) == 0 {
@@ -1793,8 +1793,33 @@ func (ct *CheckinT) processPolicyDetails(ctx context.Context, zlog zerolog.Logge
 				return 0, nil, err
 			}
 		}
+	} else {
+		// Same policy and revision as last check-in: retry retiring records that previously failed.
+		reportedRev := *req.PolicyRevisionIdx
+		for outputName, output := range agent.Outputs {
+			due := retryableRetirementRecords(output.ToRetireAPIKeyIds, policyID, reportedRev)
+			if len(due) == 0 {
+				continue
+			}
+			invalidatedIDs := invalidateAPIKeys(ctx, zlog, ct.bulker, due, agent.AccessAPIKeyID)
+			deletedSecretIDs := deleteRetiredSecrets(ctx, zlog, ct.bulker, due)
+			removeRetiredAPIKeyRecords(ctx, zlog, ct.bulker, agent.Id, outputName, due, invalidatedIDs, deletedSecretIDs)
+		}
 	}
 	return revisionIDX, opts, nil
+}
+
+// retryableRetirementRecords returns the records that were parked while preparing policyID at a
+// revision the agent reports running. Other records, including those that predate the policy
+// fields, are left to be retired on the next policy change.
+func retryableRetirementRecords(toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, policyID string, revisionIdx int64) []model.ToRetireAPIKeyIdsItems {
+	var due []model.ToRetireAPIKeyIdsItems
+	for _, k := range toRetireAPIKeyIDs {
+		if k.PolicyID == policyID && k.RevisionIdx <= revisionIdx {
+			due = append(due, k)
+		}
+	}
+	return due
 }
 
 // invalidKeyLRUEntry is the value stored in each list node of the LRU.

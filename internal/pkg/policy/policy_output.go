@@ -203,7 +203,7 @@ func (p *Output) prepareElasticsearch(
 	}
 
 	if needUpdateKey {
-		if err := updateOutputAPIKeyRoles(ctx, zlog, bulker, outputBulker, agent, p.Name, OutputTypeElasticsearch, output, p.Role); err != nil {
+		if err := updateOutputAPIKeyRoles(ctx, zlog, bulker, outputBulker, agent, p.Name, p.Type, output, p.Role); err != nil {
 			return err
 		}
 	} else if needNewKey {
@@ -259,7 +259,7 @@ func (p *Output) prepareElasticsearch(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up default output key.")
 
-		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeElasticsearch, output, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, p.Type, output, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -398,7 +398,7 @@ func (p *Output) prepareOTLP(
 	}
 
 	if needUpdateKey {
-		if err := updateOutputAPIKeyRoles(ctx, zlog, bulker, bulker, agent, p.Name, OutputTypeOTLP, output, p.Role); err != nil {
+		if err := updateOutputAPIKeyRoles(ctx, zlog, bulker, bulker, agent, p.Name, p.Type, output, p.Role); err != nil {
 			return err
 		}
 	} else if needNewKey {
@@ -419,7 +419,7 @@ func (p *Output) prepareOTLP(
 			Str(ecs.DefaultOutputAPIKeyID, outputAPIKey.ID).
 			Msg("Updating agent record to pick up OTLP output key.")
 
-		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, OutputTypeOTLP, output, outputAPIKey, secretCandidateCollector); err != nil {
+		if err := p.persistNewOutputAPIKey(ctx, zlog, bulker, agent, p.Type, output, outputAPIKey, secretCandidateCollector); err != nil {
 			return err
 		}
 	}
@@ -692,10 +692,10 @@ func generateOutputAPIKey(
 	)
 }
 
-// agentDocOutputType normalizes the type stored in the agent doc. remote_elasticsearch is
-// written as elasticsearch in the agent doc (prepareElasticsearch always passes
-// OutputTypeElasticsearch), so comparisons against persisted type must normalize both sides.
-// The ack and checkin gates that drive cleanup depend on this mapping.
+// agentDocOutputType normalizes the type stored in the agent doc for comparisons that only
+// care whether a key is an Elasticsearch key. The agent doc records remote_elasticsearch as
+// such, but entries written by older fleet-servers hold elasticsearch for remote outputs,
+// so comparisons against the persisted type must normalize both sides.
 func agentDocOutputType(t string) string {
 	if t == OutputTypeRemoteElasticsearch {
 		return OutputTypeElasticsearch

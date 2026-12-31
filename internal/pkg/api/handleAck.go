@@ -21,6 +21,7 @@ import (
 	"go.elastic.co/apm/module/apmhttp/v2"
 	"go.elastic.co/apm/v2"
 
+	"github.com/elastic/fleet-server/v7/internal/pkg/apikey"
 	"github.com/elastic/fleet-server/v7/internal/pkg/bulk"
 	"github.com/elastic/fleet-server/v7/internal/pkg/cache"
 	"github.com/elastic/fleet-server/v7/internal/pkg/config"
@@ -997,27 +998,27 @@ func makeUpdatePolicyBody(policyID string, newRev int64) []byte {
 // An empty Output routes directly to the primary cluster (bulk).
 // A non-empty Output triggers a remote-bulker lookup: GetBulker is tried first (hot path),
 // then CreateAndGetBulker via QueryOutputFromPolicy (cold/restart path). If neither resolves
-// a bulker, the primary cluster is used as a fallback — correct for local outputs (elasticsearch,
-// otlp) and benign for unreachable remote outputs (primary returns "not found" rather than
-// silently dropping the request).
+// a bulker, the primary cluster is used as a fallback for local outputs. Keys recorded as
+// remote_elasticsearch, or of an output that is remote now, are skipped and kept for a retry.
 //
 // This mirrors the fail-safe pattern in updateAPIKey, which starts with the primary bulker
 // and only upgrades to a remote one when available.
 //
-// It returns the IDs of the keys that were invalidated on the cluster they were created on.
+// It returns the IDs of the keys that were invalidated on the cluster they were created on,
+// including keys of the primary cluster that it does not have anymore, see missingAPIKeys.
 func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, toRetireAPIKeyIDs []model.ToRetireAPIKeyIdsItems, skip string) []string {
 	invalidated := make([]string, 0, len(toRetireAPIKeyIDs))
 	ids := make([]string, 0, len(toRetireAPIKeyIDs))
 	remoteIds := make(map[string][]string)
+	knownRemote := make(map[string]bool)
 	for _, k := range toRetireAPIKeyIDs {
 		if k.ID == skip || k.ID == "" {
 			continue
 		}
 		// Route by output_type when available. OTLP keys are always on the primary cluster
-		// so they go directly into the primary bucket. All other types — including
-		// "elasticsearch", which the agent doc uses for both local and remote ES after
-		// normalization — stay on the name-based path so existing routing is preserved
-		// for records that predate this field or that cannot be distinguished from remote ES.
+		// so they go directly into the primary bucket. All other types stay on the name-based
+		// path: "elasticsearch" is ambiguous because older fleet-servers recorded it for remote
+		// ES too, and remote_elasticsearch keys need the output's cluster.
 		switch k.OutputType {
 		case policy.OutputTypeOTLP:
 			ids = append(ids, k.ID)
@@ -1027,6 +1028,9 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 					remoteIds[k.Output] = make([]string, 0)
 				}
 				remoteIds[k.Output] = append(remoteIds[k.Output], k.ID)
+				if k.OutputType == policy.OutputTypeRemoteElasticsearch {
+					knownRemote[k.Output] = true
+				}
 			} else {
 				ids = append(ids, k.ID)
 			}
@@ -1037,6 +1041,8 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 		confirmed, err := bulk.APIKeyInvalidate(ctx, ids...)
 		if err != nil {
 			zlog.Warn().Err(err).Strs("ids", ids).Msg("Failed to invalidate API keys. API keys will be orphaned.")
+		} else {
+			confirmed = append(confirmed, missingAPIKeys(ctx, zlog, bulk, ids, confirmed)...)
 		}
 		invalidated = append(invalidated, confirmed...)
 	}
@@ -1057,6 +1063,11 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 				// stores a copy of their keys and cannot revoke them, so the keys are kept for a retry.
 				zlog.Warn().Err(err).Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).Msg("Failed to read output secrets, skipping API key invalidation, so output API keys may remain orphaned")
 				continue
+			} else if knownRemote[outputName] && outputPolicy.Data.Outputs[outputName]["type"] != policy.OutputTypeRemoteElasticsearch {
+				// The latest configuration of the output cannot reach the remote cluster the keys were created on.
+				zlog.Warn().Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).
+					Msg("Cannot invalidate remote ES API keys: the output is no longer remote Elasticsearch, API keys will be orphaned")
+				continue
 			} else {
 				outputBulk, _, err = bulk.CreateAndGetBulker(ctx, zlog, outputName, outputPolicy.Data.Outputs)
 				if err != nil {
@@ -1065,7 +1076,9 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 			}
 		}
 		if outputBulk == nil {
-			if outputPolicy != nil && outputPolicy.Data.Outputs[outputName]["type"] == policy.OutputTypeRemoteElasticsearch {
+			// Keys recorded as remote_elasticsearch, or of an output that is remote now, are not on
+			// the primary cluster, so they are kept for a retry instead.
+			if knownRemote[outputName] || (outputPolicy != nil && outputPolicy.Data.Outputs[outputName]["type"] == policy.OutputTypeRemoteElasticsearch) {
 				zlog.Warn().Str(ecs.PolicyOutputName, outputName).Any("ids", outputIds).
 					Msg("Cannot invalidate remote ES API keys: remote cluster unreachable, API keys will be orphaned")
 				continue
@@ -1082,6 +1095,23 @@ func invalidateAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk,
 		invalidated = append(invalidated, confirmed...)
 	}
 	return invalidated
+}
+
+// missingAPIKeys returns the IDs of the keys, other than the confirmed ones, that do not exist on
+// the cluster anymore, for example because they were invalidated earlier and Elasticsearch has
+// since deleted them. It must only be used with the cluster the keys were created on.
+func missingAPIKeys(ctx context.Context, zlog zerolog.Logger, bulk bulk.Bulk, ids, confirmed []string) []string {
+	var missing []string
+	for _, id := range ids {
+		if slices.Contains(confirmed, id) {
+			continue
+		}
+		if _, err := bulk.APIKeyRead(ctx, id, true); errors.Is(err, apikey.ErrAPIKeyDoesNotExist) {
+			zlog.Info().Str(LogAPIKeyID, id).Msg("API key no longer exists, treating it as invalidated")
+			missing = append(missing, id)
+		}
+	}
+	return missing
 }
 
 // resolves output secrets for remote Elasticsearch outputs.

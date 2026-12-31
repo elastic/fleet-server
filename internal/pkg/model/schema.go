@@ -571,7 +571,7 @@ type PolicyOutput struct {
 	// API keys to be invalidated on next agent ack
 	ToRetireAPIKeyIds []ToRetireAPIKeyIdsItems `json:"to_retire_api_key_ids,omitempty"`
 
-	// Type is the output type. Currently only Elasticsearch is supported.
+	// Type is the output type the current API key was minted for (e.g. elasticsearch, remote_elasticsearch, otlp). Entries written before remote_elasticsearch was recorded hold elasticsearch for remote Elasticsearch outputs.
 	Type string `json:"type"`
 }
 
@@ -626,7 +626,7 @@ type ToRetireAPIKeyIdsItems struct {
 	// Output name where the API Key belongs
 	Output string `json:"output,omitempty"`
 
-	// Output type at the time this key was minted (e.g. elasticsearch, otlp). Used to route invalidation to the correct cluster without relying on current policy state. Empty for records that predate this field.
+	// Output type at the time this key was minted (e.g. elasticsearch, remote_elasticsearch, otlp). Used to route invalidation to the correct cluster without relying on current policy state. Empty for records that predate this field. Records written before remote_elasticsearch was recorded hold elasticsearch for both local and remote Elasticsearch.
 	OutputType string `json:"output_type,omitempty"`
 
 	// ID of the policy being prepared when this retirement record was created. Empty for records that predate this field. API keys are not invalidated if the agent reports running this policy at an earlier revision.

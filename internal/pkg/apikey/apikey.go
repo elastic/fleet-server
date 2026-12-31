@@ -29,6 +29,9 @@ var (
 	ErrMalformedToken  = errors.New("malformed token")
 	ErrInvalidToken    = errors.New("token not valid utf8")
 	ErrAPIKeyNotFound  = errors.New("api key not found")
+	// ErrAPIKeyDoesNotExist is returned when Elasticsearch has no API key with the requested ID.
+	// It wraps ErrAPIKeyNotFound, which Read also returns for other failed requests.
+	ErrAPIKeyDoesNotExist = fmt.Errorf("%w: no api key with this id", ErrAPIKeyNotFound)
 )
 
 var AuthKey = http.CanonicalHeaderKey("Authorization")
@@ -60,6 +63,9 @@ func Read(ctx context.Context, client *elasticsearch.Client, id string, withOwne
 	}
 	defer res.Body.Close()
 
+	if res.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%s: %w", res.String(), ErrAPIKeyDoesNotExist)
+	}
 	if res.IsError() {
 		return nil, fmt.Errorf("%s: %w", res.String(), ErrAPIKeyNotFound)
 	}
@@ -81,7 +87,7 @@ func Read(ctx context.Context, client *elasticsearch.Client, id string, withOwne
 	}
 
 	if len(resp.APIKeys) == 0 {
-		return nil, ErrAPIKeyNotFound
+		return nil, ErrAPIKeyDoesNotExist
 	}
 
 	first := resp.APIKeys[0]

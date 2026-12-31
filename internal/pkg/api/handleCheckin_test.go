@@ -2480,6 +2480,62 @@ func TestProcessPolicyDetailsRetirementGate(t *testing.T) {
 	})
 }
 
+// A check-in reporting the policy and revision the agent doc already records retries the records
+// that were parked for that policy at or before the reported revision, so a failed retirement is
+// not left until the next policy change.
+func TestProcessPolicyDetailsRetriesRetirementOnUnchangedRevision(t *testing.T) {
+	const policyID = "policy-id"
+	newAgent := func(records ...model.ToRetireAPIKeyIdsItems) *model.Agent {
+		return &model.Agent{
+			Id:                "agent-id",
+			Agent:             &model.AgentMetadata{ID: "agent-id"},
+			PolicyID:          policyID,
+			AgentPolicyID:     policyID,
+			PolicyRevisionIdx: 3,
+			Outputs: map[string]*model.PolicyOutput{
+				"default": {ToRetireAPIKeyIds: records},
+			},
+		}
+	}
+	pm := &mockPolicyMonitor{}
+	pm.On("LatestRev", mock.Anything, policyID).Return(int64(3))
+	id, rev := policyID, int64(3)
+	req := &CheckinRequest{AgentPolicyId: &id, PolicyRevisionIdx: &rev}
+
+	notDue := []model.ToRetireAPIKeyIdsItems{
+		{ID: "parkedLater", PolicyID: policyID, RevisionIdx: 4},
+		{ID: "otherPolicy", PolicyID: "other-policy", RevisionIdx: 1},
+		{ID: "legacy"},
+	}
+
+	t.Run("retries records due at the reported revision", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		bulker.On("APIKeyInvalidate", mock.Anything, []string{"due"}).Return([]string{"due"}, nil).Once()
+		bulker.On("DeleteSecret", mock.Anything, "secret1").Return(nil).Once()
+		bulker.On("Update", mock.Anything, dl.FleetAgents, "agent-id", mock.Anything, mock.Anything).Return(nil).Once()
+		checkin := &CheckinT{cfg: &config.Server{}, bulker: bulker, pm: pm}
+
+		records := append([]model.ToRetireAPIKeyIdsItems{{ID: "due", SecretID: "secret1", PolicyID: policyID, RevisionIdx: 3}}, notDue...)
+		revIDX, opts, err := checkin.processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(records...), req)
+		require.NoError(t, err)
+
+		assert.Equal(t, int64(3), revIDX)
+		assert.Empty(t, opts)
+		bulker.AssertExpectations(t)
+	})
+
+	t.Run("leaves records that are not due", func(t *testing.T) {
+		bulker := ftesting.NewMockBulk()
+		checkin := &CheckinT{cfg: &config.Server{}, bulker: bulker, pm: pm}
+
+		_, _, err := checkin.processPolicyDetails(t.Context(), testlog.SetLogger(t), newAgent(notDue...), req)
+		require.NoError(t, err)
+
+		bulker.AssertNotCalled(t, "APIKeyInvalidate", mock.Anything, mock.Anything)
+		bulker.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 // TestProcessPolicyRemoteESServiceTokenSecretPaths ensures secret_path does not
 // contain service_token for remote ES output as they are stripped before sending the policy to the agents
 
